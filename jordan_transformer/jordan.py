@@ -7,12 +7,13 @@ import random
 
 rng = np.random.default_rng(seed=123)
 
+
 def setup_device():
     try:
         import torch_directml
 
         device = torch_directml.device()
-        backend = "directml"    
+        backend = "directml"
     except ImportError:
         if torch.cuda.is_available():
             device = torch.device("cuda")
@@ -22,14 +23,16 @@ def setup_device():
             backend = "cpu"
     return device
 
+
 device = setup_device()
+
 
 def get_superdiagonal(max_block_size, d):
     longest_run = max_block_size - 1
     n = d - 1
     superdiag = np.zeros(n, dtype=float)
     run_start = random.randint(0, n - longest_run)
-    superdiag[run_start:run_start + longest_run] = 1.0
+    superdiag[run_start : run_start + longest_run] = 1.0
 
     if run_start - 1 > 0:
         run = 0
@@ -42,7 +45,7 @@ def get_superdiagonal(max_block_size, d):
                 run += 1
             else:
                 run = 0
-    
+
     if run_start + longest_run + 1 < n:
         run = 0
         for i in range(run_start + longest_run + 1, n):
@@ -62,7 +65,7 @@ class MatrixEncoder(nn.Module):
     def __init__(self, d, out_dim=32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(d*d, 128),
+            nn.Linear(d * d, 128),
             nn.ReLU(),
             nn.Linear(128, 128),
             nn.ReLU(),
@@ -73,19 +76,18 @@ class MatrixEncoder(nn.Module):
 
     def forward(self, F_k):
         return self.net(F_k)
-    
+
+
 class JordanClassifier(nn.Module):
     def __init__(self, num_classes, in_dim=32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(in_dim, 128),
-            nn.ReLU(),
-            nn.Linear(128, num_classes)
+            nn.Linear(in_dim, 128), nn.ReLU(), nn.Linear(128, num_classes)
         )
 
     def forward(self, h):
         return self.net(h)
-    
+
 
 class JordanTransformer(nn.Module):
     def __init__(self, dim, num_layers=2, num_heads=4):
@@ -93,15 +95,17 @@ class JordanTransformer(nn.Module):
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=dim,
             nhead=num_heads,
-            dim_feedforward=4*dim,
+            dim_feedforward=4 * dim,
             batch_first=True,
         )
-        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers, enable_nested_tensor=False)
+        self.encoder = nn.TransformerEncoder(
+            encoder_layer, num_layers, enable_nested_tensor=False
+        )
 
     def forward(self, Z, return_attention=False):
         if not return_attention:
             return self.encoder(Z)
-        
+
         # Manual forward pass to extract attention weights
         all_attentions = []
         x = Z
@@ -110,12 +114,12 @@ class JordanTransformer(nn.Module):
             # need_weights=True returns weights averaged across all heads by default
             _, attn_weights = layer.self_attn(x, x, x, need_weights=True)
             all_attentions.append(attn_weights)
-            
+
             # 2. Pass through the rest of the layer normally to keep math identical
             x = layer(x)
-            
+
         return x, all_attentions
-    
+
 
 class JordanNet(nn.Module):
     def __init__(self, encode_dim=32, num_heads=4):
@@ -127,25 +131,29 @@ class JordanNet(nn.Module):
         self.encoders = nn.ModuleDict()
         self.norm = nn.LayerNorm(encode_dim)
         self.classifiers = nn.ModuleDict()
-        self.transformer = JordanTransformer(encode_dim, num_layers=2, num_heads=num_heads)
+        self.transformer = JordanTransformer(
+            encode_dim, num_layers=2, num_heads=num_heads
+        )
 
     def add_dimension(self, d):
         if d in self.supported_dimensions:
             raise ValueError(f"Dimension {d} is already supported.")
         self.supported_dimensions.add(d)
         self.encoders[str(d)] = MatrixEncoder(d, out_dim=self.encode_dim)
-        self.classifiers[str(d)] = JordanClassifier(num_classes=d, in_dim=self.encode_dim)
+        self.classifiers[str(d)] = JordanClassifier(
+            num_classes=d, in_dim=self.encode_dim
+        )
 
     def forward(self, d, features, return_attention=False):
         # features: (B, d-1, d*d)
         Z_e = self.encoders[str(d)](features)  # (B, d-1, 32)
         Z = self.norm(Z_e)
-        
+
         if return_attention:
             Z, attn_weights = self.transformer(Z, return_attention=True)
         else:
             Z = self.transformer(Z)
-            
+
         h = Z.mean(dim=1)  # Mean pooling across the sequence (d-1)
         logits = self.classifiers[str(d)](h)
 
@@ -153,15 +161,15 @@ class JordanNet(nn.Module):
             return logits, attn_weights, Z_e
         return logits
 
+
 def kl_loss(logits, target_dist, reduction="batchmean"):
     """
     logits: (B, C)
     target_dist: (B, C), sums to 1
     """
     log_probs = torch.log_softmax(logits, dim=-1)
-    return torch.nn.functional.kl_div(
-        log_probs, target_dist, reduction=reduction
-    )
+    return torch.nn.functional.kl_div(log_probs, target_dist, reduction=reduction)
+
 
 def soft_target(y, eps, d, c=0.1, eps0=1e-8, device_target="cpu"):
     # make y a scalar tensor
@@ -169,41 +177,48 @@ def soft_target(y, eps, d, c=0.1, eps0=1e-8, device_target="cpu"):
         y = torch.tensor(y, device=device_target)
     else:
         y = y.to(device_target)
-    y = y.float().view(1)   # shape (1,)
+    y = y.float().view(1)  # shape (1,)
 
     # class grid
-    k = torch.arange(1, d+1, device=device_target, dtype=torch.float32)  # (d-1,)
+    k = torch.arange(1, d + 1, device=device_target, dtype=torch.float32)  # (d-1,)
 
     # eps == 0 → one-hot
     if float(eps) <= eps0:
-        idx = (y.long() - 1).clamp(min=0, max=d-1)  # (1,)
+        idx = (y.long() - 1).clamp(min=0, max=d - 1)  # (1,)
         out = torch.zeros(d, device=device_target)
         out[idx] = 1.0
         return out  # (d-1,)
 
     # temperature
     tau = c * torch.log1p(
-        torch.tensor(eps, dtype=torch.float32, device=device_target) /
-        torch.tensor(eps0, dtype=torch.float32, device=device_target)
+        torch.tensor(eps, dtype=torch.float32, device=device_target)
+        / torch.tensor(eps0, dtype=torch.float32, device=device_target)
     )
 
     # Gaussian kernel over class index
-    logits = -(k - y)**2 / (2 * tau**2)   # (d-1,)
+    logits = -((k - y) ** 2) / (2 * tau**2)  # (d-1,)
     return torch.softmax(logits, dim=-1)  # (d-1,)
 
 
-
-def generate_matrix(d, max_block_size, mode='random', eps=None, value_range=None, return_J=False, numpy_float32=False):
+def generate_matrix(
+    d,
+    max_block_size,
+    mode="random",
+    eps=None,
+    value_range=None,
+    return_J=False,
+    numpy_float32=False,
+):
     # dtype selection
     dtype = np.float32 if numpy_float32 else np.float64
 
     super_diag = get_superdiagonal(max_block_size, d).astype(dtype)
     J = np.diag(super_diag, k=1).astype(dtype)
-    
+
     if eps is not None:
-        E = np.random.randn(d, d)/np.sqrt(d) 
-        E /= np.linalg.norm(E, ord=2) 
-        J = J + E.astype(dtype)*eps
+        E = np.random.randn(d, d) / np.sqrt(d)
+        E /= np.linalg.norm(E, ord=2)
+        J = J + E.astype(dtype) * eps
 
     if value_range is None:
         match mode:
@@ -229,39 +244,40 @@ def generate_matrix(d, max_block_size, mode='random', eps=None, value_range=None
                     A = np.random.randn(d, d).astype(dtype)
                     Q, _ = np.linalg.qr(A)
                     S = Q.astype(dtype)
-            if abs(np.linalg.cond(S)) < 200*d:
+            if abs(np.linalg.cond(S)) < 200 * d:
                 return S
 
     S = generate_S()
     if return_J:
         return J.astype(dtype), S.astype(dtype)
-    
+
     # ensure all operands are same dtype
     S = S.astype(dtype)
     J = J.astype(dtype)
     X = S @ J @ np.linalg.inv(S.astype(dtype))
-        
+
     return X, np.max(np.abs(np.linalg.eigvals(J))), np.linalg.cond(S)
 
 
 def per_power_features(X):
     d = X.shape[0]
-    
+
     # Perform Schur decomposition: X = Z * T * Z^H
     # T is upper quasi-triangular, Z is unitary
     T, Z = scipy.linalg.schur(X)
-    
+
     feat_per_k = []
-    T_k = T.copy() # Start with T^1
-    
+    T_k = T.copy()  # Start with T^1
+
     for k in range(1, d + 1):
         feat_per_k.append(T_k)
-        
+
         # Increment the power of the triangular matrix
         if k < d:
             T_k = T_k @ T
-            
+
     return np.stack(feat_per_k)
+
 
 import numpy as np
 
@@ -328,11 +344,7 @@ def check_doubling_consistency(P, verbose=False):
         else:
             delta[k - 1] = residuals[k - 1] / denom
         if verbose:
-            print(
-                f"{k:3d}    "
-                f"{residuals[k - 1]:12.4e}    "
-                f"{delta[k - 1]:12.4e}"
-            )
+            print(f"{k:3d}    " f"{residuals[k - 1]:12.4e}    " f"{delta[k - 1]:12.4e}")
 
     if verbose:
         print("--------------------------------------------------")
@@ -340,7 +352,17 @@ def check_doubling_consistency(P, verbose=False):
     return delta, residuals
 
 
-def generate_training_datasets(matrices_per_class, dimensions=[5], mode="random", eps_range=(1e-16, 0.1), eps=None, no_eps_rate=0.1, device="cpu", numpy_float32=False, normalize=False):
+def generate_training_datasets(
+    matrices_per_class,
+    dimensions=[5],
+    mode="random",
+    eps_range=(1e-16, 0.1),
+    eps=None,
+    no_eps_rate=0.1,
+    device="cpu",
+    numpy_float32=False,
+    normalize=False,
+):
     dataset = {}
 
     for d in dimensions:
@@ -348,8 +370,12 @@ def generate_training_datasets(matrices_per_class, dimensions=[5], mode="random"
         dists_list = []
         features_list = []
 
-        for max_block_size in range(1, d+1):
-            print(f"Generating class with d={d}, max_block_size={max_block_size}...", end="", flush=True)
+        for max_block_size in range(1, d + 1):
+            print(
+                f"Generating class with d={d}, max_block_size={max_block_size}...",
+                end="",
+                flush=True,
+            )
             class_idx = max_block_size - 1
 
             i = 0
@@ -358,33 +384,41 @@ def generate_training_datasets(matrices_per_class, dimensions=[5], mode="random"
                     if np.random.uniform(0, 1) < no_eps_rate:
                         eps_l = 0.0
                     else:
-                        eps_l = np.exp(np.random.uniform(np.log(eps_range[0]), np.log(eps_range[1])))
+                        eps_l = np.exp(
+                            np.random.uniform(
+                                np.log(eps_range[0]), np.log(eps_range[1])
+                            )
+                        )
                 else:
                     eps_l = eps
                 # 1. Generate matrix X
                 # Class "2" contains additionaly matrices generated from diagonal ones
                 # bs = random.choice([1, 2]) if max_block_size == 2 else max_block_size
                 bs = max_block_size
-                X, rad, _ = generate_matrix(d, bs, mode=mode, eps=eps_l, numpy_float32=numpy_float32)  # (d, d)
+                X, rad, _ = generate_matrix(
+                    d, bs, mode=mode, eps=eps_l, numpy_float32=numpy_float32
+                )  # (d, d)
                 if normalize:
                     if rad > 1:
                         X /= rad
                         eps_l /= rad
-                
+
                 powers = per_power_features(X)
                 if np.max(check_doubling_consistency(powers)[0]) <= 1e-12:
                     labels.append(class_idx)
-                    features_list.append(powers.reshape(d, d*d))
+                    features_list.append(powers.reshape(d, d * d))
                     # 2. Target distribution (KL target) - compute on CPU only
                     y = max_block_size  # pass as int
                     dists_list.append(soft_target(y, eps_l, d, device_target="cpu"))
-                    i+= 1
+                    i += 1
 
             print("Done.")
-        
+
         # Convert everything to torch tensors (keep on CPU during generation, only move at end if needed)
         true_labels = torch.tensor(labels, dtype=torch.long, device="cpu")
-        features = torch.tensor(np.stack(features_list), dtype=torch.float32, device="cpu")
+        features = torch.tensor(
+            np.stack(features_list), dtype=torch.float32, device="cpu"
+        )
         # dists_list contains CPU tensors from `soft_target`
         dists = torch.stack(dists_list)
 
@@ -399,7 +433,17 @@ def generate_training_datasets(matrices_per_class, dimensions=[5], mode="random"
     return dataset
 
 
-def generate_test_datasets(matrices_per_class, d, mode="random", eps_range=(1e-16, 0.1), eps=None, no_eps_rate=0.1, device="cpu", numpy_float32=False, normalize=False):
+def generate_test_datasets(
+    matrices_per_class,
+    d,
+    mode="random",
+    eps_range=(1e-16, 0.1),
+    eps=None,
+    no_eps_rate=0.1,
+    device="cpu",
+    numpy_float32=False,
+    normalize=False,
+):
 
     features_list = []
     labels = []
@@ -414,8 +458,12 @@ def generate_test_datasets(matrices_per_class, d, mode="random", eps_range=(1e-1
         d2 = d
         d1 = d
 
-    for max_block_size in range(1, d2+1):
-        print(f"Generating class with d={d2}, max_block_size={max_block_size}...", end="", flush=True)
+    for max_block_size in range(1, d2 + 1):
+        print(
+            f"Generating class with d={d2}, max_block_size={max_block_size}...",
+            end="",
+            flush=True,
+        )
         class_idx = max_block_size - 1
 
         i = 0
@@ -424,34 +472,38 @@ def generate_test_datasets(matrices_per_class, d, mode="random", eps_range=(1e-1
                 if np.random.uniform(0, 1) < no_eps_rate:
                     eps_l = 0.0
                 else:
-                    eps_l = np.exp(np.random.uniform(np.log(eps_range[0]), np.log(eps_range[1])))
+                    eps_l = np.exp(
+                        np.random.uniform(np.log(eps_range[0]), np.log(eps_range[1]))
+                    )
             else:
                 eps_l = eps
             # 1. Generate matrix X
             # Class "2" contains additionaly matrices generated from diagonal ones
             # bs = random.choice([1, 2]) if max_block_size == 2 else max_block_size
             bs = max_block_size
-            X, rad, cond_S = generate_matrix(d2, bs, mode=mode, eps=eps_l, numpy_float32=numpy_float32)  # (d, d)
+            X, rad, cond_S = generate_matrix(
+                d2, bs, mode=mode, eps=eps_l, numpy_float32=numpy_float32
+            )  # (d, d)
             if normalize:
                 if rad > 1:
                     X /= rad
                     eps_l /= rad
                     rad = 1
             if d1 > d2:
-                M = np.zeros((d1,d1)) 
+                M = np.zeros((d1, d1))
                 M[:d2, :d2] = X
                 X = M
             powers = per_power_features(X)
             if np.max(check_doubling_consistency(powers)[0]) <= 1e-12:
                 labels.append(class_idx)
-                features_list.append(powers.reshape(d1, d1*d1))
+                features_list.append(powers.reshape(d1, d1 * d1))
                 # 2. Target distribution (KL target) - compute on CPU only
                 y = max_block_size  # pass as int
                 dists_list.append(soft_target(y, eps_l, d1, device_target="cpu"))
                 S_conds.append(cond_S)
                 E_norms.append(eps_l)
                 rads.append(rad)
-                i+= 1
+                i += 1
 
         print("Done.")
 
@@ -483,7 +535,7 @@ def train_jordan_net(
     patience=3,
     train_transformer=True,
     history_filename=None,
-    pth_suffix='',
+    pth_suffix="",
 ):
     """
     Training loop for JordanNet using custom jordan_loss with validation and early stopping
@@ -491,7 +543,7 @@ def train_jordan_net(
     training_dimensions = list(training_dataset.keys())
     filename = f"jordan_transformer/model_jordan{pth_suffix}{'_modified' if not train_transformer else ''}.pth"
     if history_filename is not None:
-        with open(history_filename, 'w') as f:
+        with open(history_filename, "w") as f:
             f.write("epoch, train_loss, val_loss, lr")
 
     if not set(training_dimensions).issubset(model.supported_dimensions):
@@ -522,7 +574,9 @@ def train_jordan_net(
         train_dataset = TensorDataset(X_train, dist_train)
         val_dataset = TensorDataset(X_val, dist_val)
 
-        train_loaders[d] = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+        train_loaders[d] = DataLoader(
+            train_dataset, batch_size=batch_size, shuffle=True
+        )
         val_loaders[d] = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
 
     model.to(device)
@@ -590,7 +644,7 @@ def train_jordan_net(
 
                     val_loss += loss.item() * batch_features.size(0)
             val_loss /= sum(len(val_loaders[d].dataset) for d in training_dimensions)
-        
+
         scheduler.step()
 
         print(
@@ -600,11 +654,13 @@ def train_jordan_net(
             f"LR: {optimizer.param_groups[0]['lr']:.2e}"
         )
         if history_filename is not None:
-            with open(history_filename, 'a') as f:
-                f.write(f"\n{epoch}, {train_loss}, {val_loss}, {optimizer.param_groups[0]['lr']:.2e}")
+            with open(history_filename, "a") as f:
+                f.write(
+                    f"\n{epoch}, {train_loss}, {val_loss}, {optimizer.param_groups[0]['lr']:.2e}"
+                )
 
         # ===== EARLY STOPPING =====
-        if True: #epoch > 4:
+        if True:  # epoch > 4:
             if val_loss < best_val_loss - 1e-6:  # small tolerance
                 best_val_loss = val_loss
                 epochs_no_improve = 0
