@@ -12,3 +12,10 @@ __pycache__/
 *.sqlite3
 *-ubyte
 *.gz
+*.out
+*.log
+*.fls
+*.fdb_latexmk
+*.blg
+*.bbl
+*.aux
