@@ -19,3 +19,7 @@ __pycache__/
 *.blg
 *.bbl
 *.aux
+*.md
+!README.md
+plans/
+latex/
