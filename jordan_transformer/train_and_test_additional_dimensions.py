@@ -1,72 +1,67 @@
+"""
+Phase 2 (Sec. 3.3): train Encoders and Heads for ``PHASE2_DIMENSIONS`` with
+the Transformer of the Phase 1 model frozen, then test them (Sec. 4.1).
+
+Loads ``BASE_CHECKPOINT``, saves ``EXTENDED_CHECKPOINT``, the loss histories
+``RESULTS_DIR/history_phase2_{d}.csv`` and the test results
+``RESULTS_DIR/results_{d}.csv``.
+
+Run from the repository root:
+    python -m jordan_transformer.train_and_test_additional_dimensions
+"""
+
+import os
+import random
+
 import numpy as np
 import torch
-from torch import nn
-import matplotlib.pyplot as plt
-import scipy
-from jordanutils import setup_device
-from sklearn.model_selection import train_test_split
-from torch.utils.data import DataLoader, TensorDataset
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 
-from jordan_transformer.jordan import *
+from jordanutils import get_device
+from jordan_transformer.jordan import (
+    BASE_CHECKPOINT,
+    EXTENDED_CHECKPOINT,
+    PHASE1_DIMENSIONS,
+    PHASE2_DIMENSIONS,
+    RESULTS_DIR,
+    evaluate,
+    generate_dataset,
+    load_model,
+    save_results,
+    train_jordan_net,
+)
 
-import json
-import csv
-import os
-from plt_dict import matplotlib_update
+MATRICES_PER_CLASS_TRAIN = 1200
+MATRICES_PER_CLASS_TEST = 10_000
 
-matplotlib_update()
-device = setup_device()
+device = get_device()
 
-torch.manual_seed(0)
-np.random.seed(0)
-random.seed(0)
+# ===== TRAINING =====
 np.random.seed(345)
 random.seed(345)
 torch.manual_seed(345)
-model = JordanNet(encode_dim=32).cpu()
-pretrained_dimensions = [4, 6, 9, 12, 15, 28]
-for d in pretrained_dimensions:
+
+model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
+for d in PHASE2_DIMENSIONS:
     model.add_dimension(d)
-
-model.load_state_dict(torch.load(f"sandbox/model_jordan.pth", map_location="cpu"))
-model.to(device)
-
-new_dimensions = [35, 33, 25, 23, 19, 13, 7]
-
-for d in new_dimensions:
-    model.add_dimension(d)
-    training_dataset = generate_training_datasets(
-        matrices_per_class=1200, dimensions=[d], normalize=True
-    )
+    datasets = {d: generate_dataset(d, MATRICES_PER_CLASS_TRAIN)}
     model = train_jordan_net(
         model,
-        training_dataset,
+        datasets,
+        checkpoint_path=EXTENDED_CHECKPOINT,
+        device=device,
         num_epochs=40,
         batch_size=64,
-        patience=8,
         lr=4e-4,
-        device=device,
+        patience=8,
         train_transformer=False,
-        history_filename=f"jordan_transformer/history_jordan_{d}.csv",
+        history_path=os.path.join(RESULTS_DIR, f"history_phase2_{d}.csv"),
     )
-model = JordanNet(encode_dim=32).cpu()
-pretrained_dimensions = [4, 6, 9, 12, 15, 28]
-for d in pretrained_dimensions:
-    model.add_dimension(d)
 
-new_dimensions = [35, 33, 25, 23, 19, 13, 7]
-
-for d in new_dimensions:
-    model.add_dimension(d)
-
-
-model.load_state_dict(
-    torch.load(f"sandbox/model_jordan_modified.pth", map_location="cpu")
-)
-model.to(device)
+# ===== TESTS =====
+model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device)
 np.random.seed(123)
 random.seed(123)
 torch.manual_seed(123)
-for d in new_dimensions:
-    test_jordan_net(model, d, matrices_per_class=10_000)
+for d in PHASE2_DIMENSIONS:
+    results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS_TEST)
+    save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))

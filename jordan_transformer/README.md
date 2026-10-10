@@ -1,40 +1,48 @@
 # Jordan Transformer experiments
 
-The Python scripts in this directory are runnable, section-by-section extractions
-of `Jordan.ipynb`. Run them from the repository root so the existing package
-imports and relative data/output paths resolve correctly.
+Code for the paper *An Encoder-Transformer Architecture for Recognition of the
+Jordan Structure of a Matrix*. Run every script from the repository root, so
+that the package imports and relative paths resolve:
 
 ```powershell
-python -m jordan_transformer.train_from_scratch
-python -m jordan_transformer.test
-python -m jordan_transformer.train_and_test_additional_dimensions
-python -m jordan_transformer.test_oplus
-python -m jordan_transformer.compare_test_results
+.\venv\Scripts\python.exe -m jordan_transformer.<script>
 ```
 
-Each script initializes its own imports, plotting configuration, device, and
-random seeds as in the notebook. The scripts do not accept command-line
-arguments.
+The scripts take no command-line arguments. Seeds, dataset sizes and other
+settings are constants at the top of each script.
 
-## Scripts
+## Layout
 
-- `train_from_scratch.py` trains the Jordan Transformer on dimensions
-  `[4, 6, 9, 12, 15, 28]` and saves checkpoints using the existing training
-  code.
-- `test.py` evaluates the saved base checkpoint on those training dimensions
-  and writes per-dimension CSV results under `sandbox/jordan_results/`.
-- `train_and_test_additional_dimensions.py` extends the pretrained model with
-  dimensions `[35, 33, 25, 23, 19, 13, 7]`, trains the dimension-specific
-  components, then loads the modified checkpoint and evaluates those
-  dimensions.
-- `test_oplus.py` evaluates zero-padded matrices `A \oplus 0` for the
-  dimension pairs `(29, 33)`, `(27, 28)`, and `(16, 19)`. Results are written
-  under `jordan_transformer/jordan_results/`.
-- `compare_test_results.py` compares Transformer-related weights between the
-  base and modified checkpoints, then plots model and soft-target
-  distributions and saves the plot to `latex/images/j8_target_eample.pdf`.
+- `jordan.py`: the library. It contains the data generation (Eq. (10)–(12),
+  the doubling test), the model (`JordanNet`), training, evaluation, and the
+  shared paths and constants.
+- `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
+  (Phase 2).
+- `results/`: CSV results and training histories. This folder is not tracked
+  by git.
+- Figures are written to `latex/images/`.
 
-The training and evaluation scripts can take substantial time and memory:
-they retain the notebook's dataset sizes, epoch limits, and 10,000-matrix
-evaluation settings. Required Python packages are the same as those used by
-the notebooks and `jordan_transformer/jordan.py`.
+## Pipeline
+
+Run the scripts in this order:
+
+| Step | Script | Paper | Output |
+|------|--------|-------|--------|
+| 1 | `train_from_scratch` | Sec. 3.3, Phase 1 | `checkpoints/model_jordan.pth`, `results/history_phase1.csv` |
+| 2 | `test` | Sec. 4.1, Tables 2–3 | `results/results_{d}.csv` for the Phase 1 dimensions |
+| 3 | `train_and_test_additional_dimensions` | Sec. 3.3, Phase 2, Tables 2–3 | `checkpoints/model_jordan_modified.pth`, `results/history_phase2_{d}.csv`, `results/results_{d}.csv` |
+| 4 | `test_oplus` | Sec. 4.1, Table 4 | `results/results_oplus_{d2}_{d1}.csv` |
+| 5 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
+| 6 | `plot_baseline` | Fig. 4 (needs `results/results_28.csv`) | `latex/images/j8_naive_{a,b}.pdf` |
+| 7 | `plot_soft_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
+| 8 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
+
+Sanity checks, which are quick to run:
+
+- `check_parameter_counts` checks the formulas of Table 1.
+- `check_frozen_transformer` checks that Phase 2 left the Transformer weights
+  unchanged.
+
+Training and evaluation take a long time and need a lot of memory. Tests use
+10,000 matrices per class, generated in chunks of 1,000. GPU support is
+selected by `jordanutils.get_device()`: DirectML first, then CUDA, then CPU.

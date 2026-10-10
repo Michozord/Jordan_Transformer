@@ -23,3 +23,6 @@ __pycache__/
 !README.md
 plans/
 latex/
+
+# Experiment outputs
+jordan_transformer/results/

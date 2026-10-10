@@ -1,135 +1,37 @@
+"""
+In-distribution test (Sec. 4.1) of the Phase 1 model on ``PHASE1_DIMENSIONS``.
+
+Loads ``BASE_CHECKPOINT`` and writes ``RESULTS_DIR/results_{d}.csv`` for every
+dimension (columns: see ``jordan.RESULT_COLUMNS``).
+
+Run from the repository root:
+    python -m jordan_transformer.test
+"""
+
+import os
+import random
+
 import numpy as np
 import torch
-from torch import nn
-import matplotlib.pyplot as plt
-import scipy
-from jordanutils import setup_device
-from sklearn.model_selection import train_test_split
-from torch.utils.data import DataLoader, TensorDataset
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 
-from jordan_transformer.jordan import *
+from jordanutils import get_device
+from jordan_transformer.jordan import (
+    BASE_CHECKPOINT,
+    PHASE1_DIMENSIONS,
+    RESULTS_DIR,
+    evaluate,
+    load_model,
+    save_results,
+)
 
-import json
-import csv
-import os
-from plt_dict import matplotlib_update
+MATRICES_PER_CLASS = 10_000
 
-matplotlib_update()
-device = setup_device()
-
-torch.manual_seed(0)
-np.random.seed(0)
-random.seed(0)
+device = get_device()
 np.random.seed(123)
 random.seed(123)
 torch.manual_seed(123)
 
-
-def run_test(
-    model,
-    d,
-    matrices_per_class=10_000,
-    mode="random",
-    eps_range=(1e-8, 0.1),
-    no_eps_rate=0.1,
-):
-    model.eval()
-
-    chunk_size = 1000
-
-    predicted_classes = []
-    true_classes = []
-    kl_losses = []
-    E_norms_all = []
-    rads_all = []
-    S_conds_all = []
-
-    # iterate over chunks
-    for start in range(0, matrices_per_class, chunk_size):
-        print(f"Testing: {d=}, {start=}")
-        current_size = min(chunk_size, matrices_per_class - start)
-
-        labels, features, dists, E_norms, S_conds, rads = generate_test_datasets(
-            matrices_per_class=current_size,
-            d=d,
-            mode=mode,
-            eps_range=eps_range,
-            no_eps_rate=no_eps_rate,
-            device="cpu",
-            normalize=True,
-        )
-
-        loader = DataLoader(
-            TensorDataset(features, labels, dists), batch_size=64, shuffle=False
-        )
-
-        true_classes.extend(labels.cpu().tolist())
-        E_norms_all.extend([float(x.item()) for x in E_norms])
-        rads_all.extend([float(x.item()) for x in rads])
-        S_conds_all.extend([float(x.item()) for x in S_conds])
-
-        for batch_features, batch_labels, batch_dists in loader:
-            batch_features = batch_features.to(device)
-            batch_labels = batch_labels.to(device)
-            batch_dists = batch_dists.to(device)
-
-            logits = model(d, batch_features)
-            loss = kl_loss(logits, batch_dists, reduction="none").sum(dim=-1)
-
-            preds = torch.argmax(logits, dim=-1)
-            predicted_classes.extend(preds.cpu().tolist())
-            kl_losses.extend(loss.detach().cpu().tolist())
-
-    return (
-        true_classes,
-        predicted_classes,
-        kl_losses,
-        E_norms_all,
-        S_conds_all,
-        rads_all,
-    )
-
-
-def test_jordan_net(model, d, matrices_per_class=10_000, filename=None):
-    if filename is None:
-        filename = f"sandbox/jordan_results/results_{d}.csv"
-
-    # ensure directory exists
-    os.makedirs(os.path.dirname(filename), exist_ok=True)
-
-    true_classes, predicted_classes, kl_losses, E_norms, S_conds, rads = run_test(
-        model=model, d=d, matrices_per_class=matrices_per_class
-    )
-
-    # basic sanity check (optional but helpful)
-    n = len(true_classes)
-    assert all(
-        len(lst) == n for lst in [predicted_classes, kl_losses, E_norms, S_conds, rads]
-    ), "All result lists must have the same length"
-
-    with open(filename, mode="w", newline="") as f:
-        writer = csv.writer(f)
-
-        # header
-        writer.writerow(
-            ["true_class", "pred_class", "kl_loss", "E_norm", "S_cond", "rad"]
-        )
-
-        # rows
-        for row in zip(
-            true_classes, predicted_classes, kl_losses, E_norms, S_conds, rads
-        ):
-            writer.writerow(row)
-
-    return filename
-
-
-model = JordanNet(encode_dim=32)
-training_dimensions = [4, 6, 9, 12, 15, 28]
-for d in training_dimensions:
-    model.add_dimension(d)
-model.load_state_dict(torch.load(f"sandbox/model_jordan.pth"))
-model.to(device)
-for d in training_dimensions:
-    test_jordan_net(model, d, matrices_per_class=10_000)
+model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
+for d in PHASE1_DIMENSIONS:
+    results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS)
+    save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
