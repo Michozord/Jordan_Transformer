@@ -39,8 +39,10 @@ random.seed(0)
 model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
 
 Xs = [generate_matrix(D, MAX_BLOCK_SIZE, eps)[0] for eps in EPSILONS]
+# (B, D, D*D): flattened powers T^1, ..., T^D, as expected by the model
 features = torch.tensor(
-    np.array([per_power_features(X) for X in Xs]), dtype=torch.float32
+    np.array([per_power_features(X).reshape(D, D * D) for X in Xs]),
+    dtype=torch.float32,
 )
 
 with torch.no_grad():

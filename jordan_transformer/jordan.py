@@ -229,10 +229,12 @@ def generate_dataset(
 
     Each matrix:
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
-      2. if rho(A) > 1: (A, eps) <- (A / rho, eps / rho)  (Sec. 3.3);
-      3. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
-      4. features = Schur powers; matrices failing the doubling test
+      2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
+      3. features = Schur powers; matrices failing the doubling test
          (``doubling_error > DOUBLING_TOL``) are rejected and resampled.
+    No rescaling by rho is applied, hence rho(A) <= ||J|| + eps <= 1 + eps.
+
+    A fixed eps is obtained with ``eps_range=(eps, eps)``, ``no_eps_rate=0``.
 
     Parameters:
         d: dimension of the generated matrices (d_2 in Eq. (14)).
@@ -243,8 +245,8 @@ def generate_dataset(
           "labels":   torch.long (N,), class index m - 1,
           "features": torch.float32 (N, D, D*D), D = pad_to or d,
           "targets":  torch.float32 (N, D), soft targets q_{m, eps},
-          "eps":      np.ndarray (N,), perturbation magnitude after scaling,
-          "rho":      np.ndarray (N,), spectral radius after scaling,
+          "eps":      np.ndarray (N,), perturbation magnitude ||eps E||_2,
+          "rho":      np.ndarray (N,), spectral radius rho(A),
           "cond_S":   np.ndarray (N,), kappa_2(S).
     """
     D = d if pad_to is None else pad_to
@@ -260,10 +262,15 @@ def generate_dataset(
         while accepted < matrices_per_class:
             eps = sample_eps(eps_range, no_eps_rate)
             A, rho, cond_S = generate_matrix(d, max_block_size, eps)
-            if rho > 1:
-                A /= rho
-                eps /= rho
-                rho = 1.0
+            # rho-normalisation is disabled. Dividing by rho replaces J by
+            # J / rho, which is not a Jordan matrix (superdiagonal 1 / rho);
+            # writing J / rho = D J D^{-1}, D = diag(rho^i), the constraint
+            # kappa(S) <= 200 d of Eq. (1) would only hold up to a factor
+            # rho^(d-1). Without it, rho(A) <= ||J|| + eps <= 1 + eps_max.
+            # if rho > 1:
+            #     A /= rho
+            #     eps /= rho
+            #     rho = 1.0
             if D > d:
                 M = np.zeros((D, D))
                 M[:d, :d] = A
@@ -491,8 +498,9 @@ def train_jordan_net(
 
     Parameters:
         datasets: dict d -> dataset returned by ``generate_dataset``.
-        checkpoint_path: the best model (lowest validation loss) is saved here;
-            on early stopping it is loaded back.
+        checkpoint_path: the best model (lowest validation loss) is saved here
+            and loaded back at the end of training; the returned model is
+            this best model.
         history_path: optional CSV with per-epoch losses and learning rate.
     """
     training_dimensions = list(datasets.keys())
@@ -607,9 +615,9 @@ def train_jordan_net(
                     f"Early stopping triggered at epoch {epoch+1}. "
                     f"Best Val Loss: {best_val_loss:.6f}"
                 )
-                model.load_state_dict(load_checkpoint(checkpoint_path))
                 break
 
+    model.load_state_dict(load_checkpoint(checkpoint_path))
     return model
 
 

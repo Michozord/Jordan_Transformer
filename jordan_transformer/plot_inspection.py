@@ -1,8 +1,9 @@
 """
 Fig. 5: inspection of the model for d = 15.
 
-For every largest block size m_true and two perturbation magnitudes, averages
-over ``NUM_SAMPLES`` matrices
+For every largest block size m_true and two perturbation magnitudes eps,
+averages over ``NUM_SAMPLES`` matrices of the form (10) (generated as the
+test sets, with fixed eps)
   (a)-(b) the norms ||y_k|| of the encoder outputs (before the LayerNorm),
   (c)-(d) the importance of every token, computed from the attention weights
           by attention rollout (see ``attention_rollout``).
@@ -27,14 +28,14 @@ from jordan_transformer.jordan import (
     FIGURES_DIR,
     PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
-    get_superdiagonal,
+    generate_dataset,
     load_model,
-    per_power_features,
 )
 
 D = 15
 NUM_SAMPLES = 100
 EPSILONS = [1e-4, 1e-2]
+EPSILON_LABELS = {1e-4: r"$\varepsilon = 10^{-4}$", 1e-2: r"$\varepsilon = 0.01$"}
 
 
 def attention_rollout(all_attentions):
@@ -59,24 +60,14 @@ model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
 
 plot_data = {}
 for eps in EPSILONS:
+    # Same distribution as the test sets with a fixed eps: A = S (J + eps E) S^-1
+    # with kappa(S) < 200 d and the doubling filter (Sec. 3.1-3.2).
+    data = generate_dataset(D, NUM_SAMPLES, eps_range=(eps, eps), no_eps_rate=0)
     enc_rows = []
     att_rows = []
 
     for max_block_size in range(1, D + 1):
-        batch_features = []
-        for _ in range(NUM_SAMPLES):
-            J = np.diag(get_superdiagonal(max_block_size, D), k=1)
-            S = np.random.randn(D, D)
-            E = np.random.randn(D, D) / np.sqrt(D)
-            E /= np.linalg.norm(E, ord=2)
-            J = J + eps * E
-            rad = np.max(np.abs(np.linalg.eigvals(J)))
-            if rad > 1:
-                J /= rad
-            A = np.linalg.inv(S) @ (J + eps * E) @ S
-            batch_features.append(per_power_features(A).reshape(D, D * D))
-
-        features = torch.tensor(np.array(batch_features), dtype=torch.float32)
+        features = data["features"][data["labels"] == max_block_size - 1]
         with torch.no_grad():
             _, att_weights, enc_outputs = model(D, features, return_attention=True)
 
@@ -116,7 +107,7 @@ for col, eps in enumerate(EPSILONS):
         cmap="viridis",
     )
     axes[0, col].annotate(
-        f"$\epsilon = {eps:g}$",
+        EPSILON_LABELS[eps],
         xy=(0.5, 1.2),
         xycoords="axes fraction",
         ha="center",

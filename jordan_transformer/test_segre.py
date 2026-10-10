@@ -77,6 +77,9 @@ def perturb_and_classify(model, A0, eps):
     E /= np.linalg.norm(E)
     A = A0 + eps * E
     rho = np.max(np.abs(np.linalg.eigvals(A)))
+    # TODO(A5, A11): the rho-normalisation was disabled in generate_dataset;
+    # A_0 here is not of the form (10) and its rho is not bounded by 1.1,
+    # so whether to rescale has to be decided when reworking this experiment.
     if rho > 1:
         A /= rho
         rho = 1

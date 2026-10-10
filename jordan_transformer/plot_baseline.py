@@ -14,7 +14,6 @@ Run from the repository root:
 """
 
 # TODO(A2): the baseline has to be reworked before rerunning this figure:
-#   - the rho-normalisation below is a no-op (rad /= rad sets rad = 1),
 #   - the rank tolerance uses the true eps of each matrix (oracle),
 #   - the baseline is evaluated without the doubling filter, on different
 #     matrices than the model,
@@ -102,10 +101,9 @@ for m in range(1, D + 1):
         else:
             eps = np.exp(np.random.uniform(np.log(1e-8), np.log(0.1)))
 
+        # No rho-normalisation, consistent with generate_dataset (the former
+        # normalisation here was a no-op: rad /= rad; A /= rad).
         A, rad, _ = generate_matrix(D, m, eps)
-        if rad > 1:
-            rad /= rad
-            A /= rad
         naive_results.append(
             {
                 "true_class": m,
@@ -125,7 +123,8 @@ naive_results = naive_results[naive_results["E_norm"] <= 0.1]
 # ===== PLOTS =====
 for metric, bins, xlabel, filename in [
     ("E_norm", np.r_[0, np.logspace(-8, -1, 20)], "$\\varepsilon$", "j8_naive_a.pdf"),
-    ("rad", np.linspace(0, 1, 20), "$\\rho(A)$", "j8_naive_b.pdf"),
+    # rho(A) <= 1 + eps_max = 1.1 without rho-normalisation
+    ("rad", np.linspace(0, 1.1, 23), "$\\rho(A)$", "j8_naive_b.pdf"),
 ]:
     fig, ax = plt.subplots(figsize=(5, 2.5))
     plot_acc_vs_metric(
