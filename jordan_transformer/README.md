@@ -18,6 +18,8 @@ settings are constants at the top of each script.
   shared paths and constants.
 - `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
   (Phase 2).
+  These were trained before the encoder input became [vec(T^k); k/d] and
+  can no longer be loaded. Regenerate them with steps 1 and 3 below.
 - `results/`: CSV results and training histories. This folder is not tracked
   by git.
 - Figures are written to `latex/images/`.
@@ -41,6 +43,9 @@ Run the scripts in this order:
 Sanity checks, which are quick to run:
 
 - `check_parameter_counts` checks the formulas of Table 1.
+- `experiment_small` trains and tests the model on d = 4 and 8 only (2
+  seeds). It is used to try architecture changes cheaply before a full rerun.
+  Its outputs go to `results/small_campaign/<RUN_NAME>/`.
 - `check_frozen_transformer` checks that Phase 2 left every Phase 1 parameter
   unchanged: the Transformer, the LayerNorm, and the Phase 1 encoders and
   heads.

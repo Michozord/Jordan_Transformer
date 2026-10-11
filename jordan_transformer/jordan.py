@@ -301,13 +301,15 @@ def generate_dataset(
 # Model (Sec. 3.2, Fig. 3, Table 1)
 # ----------------------------------------------------------------------------
 class MatrixEncoder(nn.Module):
-    """Dimension-specific encoder E_d: R^{d x d} -> R^{d_latent}; MLP with
-    three hidden layers of width 128 and ReLU activations."""
+    """Dimension-specific encoder E_d: R^{d^2 + 1} -> R^{d_latent}; MLP with
+    three hidden layers of width 128 and ReLU activations. The input of token
+    k is [vec(T^k); k/d], i.e. the power together with its normalised index
+    (plan 2026-10-11_small_campaign_positional_encoding)."""
 
     def __init__(self, d, out_dim=32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(d * d, 128),
+            nn.Linear(d * d + 1, 128),
             nn.ReLU(),
             nn.Linear(128, 128),
             nn.ReLU(),
@@ -336,7 +338,8 @@ class JordanClassifier(nn.Module):
 
 class JordanTransformer(nn.Module):
     """Dimension-independent Transformer encoder (2 layers, 4 heads,
-    feed-forward width 4 * dim). No positional encoding is used."""
+    feed-forward width 4 * dim). It has no positional encoding of its own; the
+    power index k is given to the encoders E_d (see ``JordanNet.forward``)."""
 
     def __init__(self, dim, num_layers=2, num_heads=4):
         super().__init__()
@@ -416,6 +419,13 @@ class JordanNet(nn.Module):
             attention matrices and the encoder outputs y_k (B, d, d_latent)
             before the LayerNorm.
         """
+        # Append k/d, k = 1..d, as an extra input column: (B, d, d*d + 1).
+        # Without it the model is a permutation-invariant function of the
+        # set {T^1, ..., T^d} (encoders act per token, no PE, mean pooling).
+        k = torch.arange(1, d + 1, dtype=features.dtype, device=features.device)
+        k_col = (k / d).view(1, d, 1).expand(features.shape[0], d, 1)
+        features = torch.cat([features, k_col], dim=-1)
+
         Z_e = self.encoders[str(d)](features)  # (B, d, d_latent)
         Z = self.norm(Z_e)
 
