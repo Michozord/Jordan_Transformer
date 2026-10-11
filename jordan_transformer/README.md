@@ -1,0 +1,50 @@
+# Jordan Transformer experiments
+
+Code for the paper *An Encoder-Transformer Architecture for Recognition of the
+Jordan Structure of a Matrix*. Run every script from the repository root, so
+that the package imports and relative paths resolve:
+
+```powershell
+.\venv\Scripts\python.exe -m jordan_transformer.<script>
+```
+
+The scripts take no command-line arguments. Seeds, dataset sizes and other
+settings are constants at the top of each script.
+
+## Layout
+
+- `jordan.py`: the library. It contains the data generation (Eq. (10)–(12),
+  the doubling test), the model (`JordanNet`), training, evaluation, and the
+  shared paths and constants.
+- `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
+  (Phase 2).
+- `results/`: CSV results and training histories. This folder is not tracked
+  by git.
+- Figures are written to `latex/images/`.
+
+## Pipeline
+
+Run the scripts in this order:
+
+| Step | Script | Paper | Output |
+|------|--------|-------|--------|
+| 1 | `train_from_scratch` | Sec. 3.3, Phase 1 | `checkpoints/model_jordan.pth`, `results/history_phase1.csv` |
+| 2 | `test` | Sec. 4.1, Tables 2–3 | `results/results_{d}.csv` for the Phase 1 dimensions |
+| 3 | `train_and_test_additional_dimensions` | Sec. 3.3, Phase 2, Tables 2–3 | `checkpoints/model_jordan_modified.pth`, `results/history_phase2_{d}.csv`, `results/results_{d}.csv` |
+| 4 | `test_oplus` | Sec. 4.1, Table 4 | `results/results_oplus_{d2}_{d1}.csv` |
+| 5 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
+| 6 | `make_tables` | Tables 2–4 (needs the CSVs from steps 2–4) | LaTeX table bodies printed to the console |
+| 7 | `plot_baseline` | Fig. 4 (needs `results/results_28.csv`) | `latex/images/j8_naive_{a,b}.pdf` |
+| 8 | `plot_soft_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
+| 9 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
+
+Sanity checks, which are quick to run:
+
+- `check_parameter_counts` checks the formulas of Table 1.
+- `check_frozen_transformer` checks that Phase 2 left every Phase 1 parameter
+  unchanged: the Transformer, the LayerNorm, and the Phase 1 encoders and
+  heads.
+
+Training and evaluation take a long time and need a lot of memory. Tests use
+10,000 matrices per class, generated in chunks of 1,000. GPU support is
+selected by `jordanutils.get_device()`: DirectML first, then CUDA, then CPU.

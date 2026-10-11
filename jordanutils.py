@@ -9,9 +9,13 @@ funkcjach.
 
 import numpy as np
 import scipy
+import torch
 from math import inf
 
-def generate_matrix(d, block_size, mode, eps=None, lam=1, value_range=None, schur=False):
+
+def generate_matrix(
+    d, block_size, mode, eps=None, lam=1, value_range=None, schur=False
+):
     """
     Generuje macierz testową o rozmiarze `d x d` z kontrolowaną strukturą.
 
@@ -38,9 +42,9 @@ def generate_matrix(d, block_size, mode, eps=None, lam=1, value_range=None, schu
     z `block_size`, a następnie wykonuje podobieństwo X = S @ J @ S^{-1}, gdzie S
     jest generowane według `mode`.
     """
-    indexes = np.random.choice(d-1, size=block_size, replace=False)
+    indexes = np.random.choice(d - 1, size=block_size, replace=False)
     # indexes = list(range(block_size))
-    super_diag = np.zeros(d-1)
+    super_diag = np.zeros(d - 1)
     for index in indexes:
         super_diag[index] = 1
     J = lam * np.eye(d) + np.diag(super_diag, k=1)
@@ -115,17 +119,21 @@ def generate_testset(d, size_per_class, mode="random", eps=None, schur=False):
 
     return X, y
 
-def setup_device():
+
+def get_device():
+    """
+    Zwraca urządzenie obliczeniowe dla PyTorch.
+
+    Kolejność wyboru: DirectML (`torch_directml`), CUDA, CPU.
+
+    Zwraca:
+    - urządzenie, które można przekazać do `tensor.to(...)` / `model.to(...)`.
+    """
     try:
         import torch_directml
 
-        device = torch_directml.device()
-        backend = "directml"    
+        return torch_directml.device()
     except ImportError:
         if torch.cuda.is_available():
-            device = torch.device("cuda")
-            backend = "cuda"
-        else:
-            device = torch.device("cpu")
-            backend = "cpu"
-    return device
+            return torch.device("cuda")
+        return torch.device("cpu")
