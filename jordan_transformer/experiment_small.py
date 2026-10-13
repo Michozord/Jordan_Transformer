@@ -40,7 +40,9 @@ from jordan_transformer.jordan import (
 )
 from jordan_transformer.make_tables import EPS_BINS, bin_metrics
 
-RUN_NAME = "baseline"
+# Runs before 2026-10-12 (e.g. "baseline") used the soft target and KL loss;
+# their result files have other columns and cannot be summarised any more.
+RUN_NAME = "interval_emd"
 DIMENSIONS = [4, 8]
 SEEDS = [0, 1]
 TRAIN_MATRICES_PER_CLASS = 2000
@@ -108,9 +110,10 @@ def summarize():
                         "seed": seed,
                         "d": d,
                         "bin": label,
-                        "kl": metrics["Avg. KL div."][j],
+                        "emd": metrics["Avg. EMD"][j],
                         "acc": metrics["Acc"][j],
                         "acc_pm1": metrics["Acc@$\\pm$1"][j],
+                        "cert": metrics["Cert."][j],
                         "epochs": len(history),
                         "best_val_loss": history["val_loss"].min(),
                     }
@@ -132,6 +135,6 @@ if __name__ == "__main__":
     print(f"\n{RUN_NAME}: metrics per seed and eps bin")
     print(
         summary.pivot_table(
-            index=["d", "bin"], columns="seed", values=["acc", "acc_pm1", "kl"]
+            index=["d", "bin"], columns="seed", values=["acc", "acc_pm1", "emd", "cert"]
         ).round(4)
     )

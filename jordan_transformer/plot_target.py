@@ -1,11 +1,12 @@
 """
-Fig. 2: predicted distributions q_hat vs. soft targets q_{m_true, eps}
-for d = 15, m_true = 6 and several eps.
+Fig. 2: predicted distributions q_hat vs. interval targets q on the certified
+interval [L, U] (plan 2026-10-12_certified_interval_targets, §5) for d = 15,
+generator label m = 6 and several eps.
 
 Loads ``EXTENDED_CHECKPOINT`` and saves ``FIGURES_DIR/j8_target_eample.pdf``.
 
 Run from the repository root:
-    python -m jordan_transformer.plot_soft_target
+    python -m jordan_transformer.plot_target
 """
 
 import os
@@ -22,9 +23,10 @@ from jordan_transformer.jordan import (
     PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
     generate_matrix,
+    interval_target,
+    label_bounds,
     load_model,
     per_power_features,
-    soft_target,
 )
 
 D = 15
@@ -38,7 +40,17 @@ random.seed(0)
 
 model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
 
-Xs = [generate_matrix(D, MAX_BLOCK_SIZE, eps)[0] for eps in EPSILONS]
+Xs, targets = [], []
+for eps in EPSILONS:
+    # Resample until the witness check of label_bounds passes (it can only
+    # fail for eps within rounding of EPS_MAX).
+    bounds = None
+    while bounds is None:
+        A, _, _, S, N, J = generate_matrix(D, MAX_BLOCK_SIZE, eps)
+        bounds = label_bounds(S, N, J, MAX_BLOCK_SIZE, D)
+    Xs.append(A)
+    targets.append(interval_target(*bounds, D).numpy())
+
 # (B, D, D*D): flattened powers T^1, ..., T^D, as expected by the model
 features = torch.tensor(
     np.array([per_power_features(X).reshape(D, D * D) for X in Xs]),
@@ -49,13 +61,13 @@ with torch.no_grad():
     probs = torch.softmax(model(D, features), dim=-1).numpy()
 
 colors = plt.cm.viridis(np.linspace(0, 1, len(EPSILONS)))
-for prob, eps, c in zip(probs, EPSILONS, colors):
+for prob, target, eps, c in zip(probs, targets, EPSILONS, colors):
     plt.plot(
-        soft_target(MAX_BLOCK_SIZE, eps, D).numpy(),
+        target,
         marker="x",
         linestyle="-",
         color=c,
-        label=f"$\varepsilon$={eps}",
+        label=f"$\\varepsilon$={eps}",
     )
     plt.plot(prob, marker="o", linestyle="--", color=c)
 

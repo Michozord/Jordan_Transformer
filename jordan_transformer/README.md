@@ -13,9 +13,11 @@ settings are constants at the top of each script.
 
 ## Layout
 
-- `jordan.py`: the library. It contains the data generation (Eq. (10)–(12),
-  the doubling test), the model (`JordanNet`), training, evaluation, and the
-  shared paths and constants.
+- `jordan.py`: the library. It contains the data generation (Eq. (10), the
+  doubling test), the certified label bounds L ≤ m_* ≤ U with the uniform
+  interval targets, the model (`JordanNet`), training with the squared EMD
+  loss, evaluation, and the shared paths and constants. The label bounds are
+  described in `plans/2026-10-12_certified_interval_targets.md` (local only).
 - `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
   (Phase 2).
   These were trained before the encoder input became [vec(T^k); k/d] and
@@ -37,7 +39,7 @@ Run the scripts in this order:
 | 5 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
 | 6 | `make_tables` | Tables 2–4 (needs the CSVs from steps 2–4) | LaTeX table bodies printed to the console |
 | 7 | `plot_baseline` | Fig. 4 (needs `results/results_28.csv`) | `latex/images/j8_naive_{a,b}.pdf` |
-| 8 | `plot_soft_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
+| 8 | `plot_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
 | 9 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
 
 Sanity checks, which are quick to run:
