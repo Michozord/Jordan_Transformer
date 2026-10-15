@@ -13,11 +13,15 @@ settings are constants at the top of each script.
 
 ## Layout
 
-- `jordan.py`: the library. It contains the data generation (Eq. (10)–(12),
-  the doubling test), the model (`JordanNet`), training, evaluation, and the
-  shared paths and constants.
+- `jordan.py`: the library. It contains the data generation (Eq. (10), the
+  doubling test), the certified label bounds L ≤ m_* ≤ U with the uniform
+  interval targets, the model (`JordanNet`), training with the squared EMD
+  loss, evaluation, and the shared paths and constants. The label bounds are
+  described in `plans/2026-10-12_certified_interval_targets.md` (local only).
 - `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
   (Phase 2).
+  These were trained before the encoder input became [vec(T^k); k/d] and
+  can no longer be loaded. Regenerate them with steps 1 and 3 below.
 - `results/`: CSV results and training histories. This folder is not tracked
   by git.
 - Figures are written to `latex/images/`.
@@ -35,12 +39,15 @@ Run the scripts in this order:
 | 5 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
 | 6 | `make_tables` | Tables 2–4 (needs the CSVs from steps 2–4) | LaTeX table bodies printed to the console |
 | 7 | `plot_baseline` | Fig. 4 (needs `results/results_28.csv`) | `latex/images/j8_naive_{a,b}.pdf` |
-| 8 | `plot_soft_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
+| 8 | `plot_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
 | 9 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
 
 Sanity checks, which are quick to run:
 
 - `check_parameter_counts` checks the formulas of Table 1.
+- `experiment_small` trains and tests the model on d = 4 and 8 only (2
+  seeds). It is used to try architecture changes cheaply before a full rerun.
+  Its outputs go to `results/small_campaign/<RUN_NAME>/`.
 - `check_frozen_transformer` checks that Phase 2 left every Phase 1 parameter
   unchanged: the Transformer, the LayerNorm, and the Phase 1 encoders and
   heads.

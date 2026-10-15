@@ -2,11 +2,15 @@
 Tables 2-4 (Sec. 4.1) from the CSV files written by ``test.py``,
 ``train_and_test_additional_dimensions.py`` and ``test_oplus.py``.
 
-For every bin B of a quantity x (eps or rho) and the samples i in B:
-    Avg. KL div. = mean_i D_KL(q_i || q_hat_i),
-    Acc          = mean_i [m_hat_i = m_i],
-    Acc@+-1      = mean_i [|m_hat_i - m_i| <= 1],
-with m_hat = argmax q_hat. Acc@+-1 is reported for the two largest bins only.
+For every bin B of a quantity x (eps or rho) and the samples i in B, with
+the certified interval [L_i, U_i] (plan 2026-10-12_certified_interval_targets,
+§7) and m_hat = argmax q_hat:
+    Avg. EMD = mean_i L_EMD(q_hat_i, q_i),
+    Acc      = mean_i [L_i <= m_hat_i <= U_i]   (exact accuracy if L_i = U_i),
+    Acc@+-1  = mean_i [dist(m_hat_i, [L_i, U_i]) <= 1],
+    Cert.    = mean_i [L_i = U_i]   (fraction of exactly certified labels),
+with dist(m, [L, U]) = max(L - m, m - U, 0). Acc@+-1 is reported for the two
+largest bins only.
 
 Prints the body of each table in LaTeX format (``&``-separated, 3 decimals);
 "--" marks an empty bin.
@@ -45,6 +49,9 @@ RHO_BINS = [
 ]
 
 
+METRICS = ["Avg. EMD", "Acc", "Acc@$\\pm$1", "Cert."]
+
+
 def in_bin(x, lower, upper):
     """Boolean mask of lower < x <= upper; x == 0 for the bin (0, 0)."""
     if lower == upper == 0.0:
@@ -54,17 +61,25 @@ def in_bin(x, lower, upper):
 
 def bin_metrics(df, column, bins):
     """
-    Metrics of ``df`` (columns true_class, pred_class, kl_loss, ``column``)
-    for every bin. Returns a dict metric -> list of values (NaN if empty).
+    Metrics of ``df`` (columns lower_class, upper_class, pred_class,
+    emd_loss, ``column``) for every bin. Returns a dict metric -> list of
+    values (NaN if empty).
     """
-    metrics = {"Avg. KL div.": [], "Acc": [], "Acc@$\\pm$1": []}
+    metrics = {key: [] for key in METRICS}
     for _, lower, upper in bins:
         b = df[in_bin(df[column], lower, upper)]
-        errors = np.abs(b["true_class"] - b["pred_class"])
+        # Distance of the prediction to the certified interval [L, U].
+        dist = np.maximum(
+            np.maximum(b["lower_class"] - b["pred_class"], 0),
+            b["pred_class"] - b["upper_class"],
+        )
         empty = len(b) == 0
-        metrics["Avg. KL div."].append(np.nan if empty else b["kl_loss"].mean())
-        metrics["Acc"].append(np.nan if empty else np.mean(errors == 0))
-        metrics["Acc@$\\pm$1"].append(np.nan if empty else np.mean(errors <= 1))
+        metrics["Avg. EMD"].append(np.nan if empty else b["emd_loss"].mean())
+        metrics["Acc"].append(np.nan if empty else np.mean(dist == 0))
+        metrics["Acc@$\\pm$1"].append(np.nan if empty else np.mean(dist <= 1))
+        metrics["Cert."].append(
+            np.nan if empty else np.mean(b["lower_class"] == b["upper_class"])
+        )
     return metrics
 
 
@@ -75,7 +90,7 @@ def format_table(results, bins, header):
     ``bin_metrics``). Acc@+-1 is shown for the two largest bins only.
     """
     lines = [" & ".join(["", *header]) + " \\\\", "\\midrule"]
-    for metric in ["Avg. KL div.", "Acc", "Acc@$\\pm$1"]:
+    for metric in METRICS:
         lines.append(f"\\textbf{{{metric}}} \\\\")
         relaxed = metric == "Acc@$\\pm$1"
         rows = range(len(bins) - 2, len(bins)) if relaxed else range(len(bins))

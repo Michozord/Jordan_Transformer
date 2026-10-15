@@ -23,8 +23,11 @@ from torch.utils.data import DataLoader, TensorDataset
 # ----------------------------------------------------------------------------
 # Paths and experiment constants shared by all scripts
 # ----------------------------------------------------------------------------
-CHECKPOINT_DIR = "jordan_transformer/checkpoints"
-RESULTS_DIR = "jordan_transformer/results"
+# JORDAN_OUTPUT_DIR redirects checkpoints and results, e.g. to a per-job
+# directory on the cluster, so that parallel runs do not overwrite each other.
+OUTPUT_DIR = os.environ.get("JORDAN_OUTPUT_DIR", "jordan_transformer")
+CHECKPOINT_DIR = os.path.join(OUTPUT_DIR, "checkpoints")
+RESULTS_DIR = os.path.join(OUTPUT_DIR, "results")
 FIGURES_DIR = "latex/images"
 
 # Phase 1: Encoders, Heads and Transformer trained together (Sec. 3.3).
@@ -36,7 +39,15 @@ PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28]
 PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7]
 
 KAPPA_FACTOR = 200  # kappa_max = 200 d, constraint on kappa(S) in Eq. (1)
+EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
 DOUBLING_TOL = 1e-12  # threshold of the doubling test (Sec. 3.2)
+# JORDAN_DOUBLING_TEST=0 disables the doubling filter in ``generate_dataset``
+# (training and test sets), to measure its impact.
+USE_DOUBLING_TEST = os.environ.get("JORDAN_DOUBLING_TEST", "1") != "0"
+
+# Rounding model of the label bounds (plan 2026-10-12_certified_interval_targets, §4)
+UNIT_ROUNDOFF = np.finfo(np.float64).eps / 2  # u = 2^-53
+ROUNDING_SAFETY = 10  # safety factor on the first-order rounding bounds
 
 
 # ----------------------------------------------------------------------------
@@ -118,7 +129,10 @@ def generate_matrix(d, max_block_size, eps):
         A (np.ndarray, (d, d), float64),
         rho: spectral radius of A, computed from J + eps E (similar to A,
             but better conditioned),
-        cond_S: kappa_2(S).
+        cond_S: kappa_2(S),
+        S, N, J (np.ndarray, (d, d), float64): the generating similarity,
+            N = J + eps E and the Jordan matrix, i.e. the witness used by
+            ``label_bounds``.
     """
     J = np.diag(get_superdiagonal(max_block_size, d), k=1)
 
@@ -130,7 +144,7 @@ def generate_matrix(d, max_block_size, eps):
     A = S @ N @ np.linalg.inv(S)
 
     rho = np.max(np.abs(np.linalg.eigvals(N)))
-    return A, rho, np.linalg.cond(S)
+    return A, rho, np.linalg.cond(S), S, N, J
 
 
 def sample_eps(eps_range, no_eps_rate):
@@ -189,31 +203,147 @@ def doubling_error(powers):
     return max(errors)
 
 
-def soft_target(m_true, eps, d, c=0.1, eps0=1e-8):
+def exclusion_upper_bound(s, D, eps_tol, K):
     """
-    Soft-target distribution q_{m_true, eps} over classes {1, ..., d},
-    Eq. (11)-(12):
-        one-hot at m_true                       if eps <= eps0,
-        softmax_i( -(i - m_true)^2 / (2 tau^2) ) otherwise,
-    with tau = c * log(1 + eps / eps0).
+    Upper bound U on the largest attainable block from singular-value bounds
+    (plan 2026-10-12_certified_interval_targets, §2).
+
+    A block >= k is excluded if for some p in 1..min(P, k-1)
+        K * s[p-1, k-p-1] < 1 - beta_p,   beta_p = (1 + eps_tol)^p - 1,
+    and U is the largest k in 1..D that is not excluded.
+
+    Since s is nonincreasing in j, for each p the excluded j = k - p form a
+    suffix starting at the first j_p with K s[p-1, j_p-1] < 1 - beta_p
+    (1-based), so the smallest excluded k is min_p (j_p + p) and
+    U = min(D, min_p (j_p + p) - 1).
+
+    Parameters:
+        s: np.ndarray (P, D), s[p-1, j-1] >= sigma_j(A^p), nonincreasing in j;
+            P is the largest p <= D-1 with beta_p < 1.
+        D: matrix dimension (number of classes).
+        eps_tol: fitting tolerance eps of Eq. (1).
+        K: conditioning bound kappa_max of Eq. (1).
 
     Returns:
-        torch.Tensor of shape (d,), float32, on CPU.
+        int U in {1, ..., D}.
     """
-    y = torch.tensor(m_true).float().view(1)
-    k = torch.arange(1, d + 1, dtype=torch.float32)
+    P = s.shape[0]
+    p = np.arange(1, P + 1)
+    beta = (1 + eps_tol) ** p - 1
+    below = K * s < (1 - beta)[:, None]  # (P, D)
+    has_j = below.any(axis=1)
+    if not has_j.any():
+        return D
+    j_first = np.argmax(below, axis=1) + 1  # 1-based first j per p
+    k_first = np.min((j_first + p)[has_j])
+    return int(min(D, k_first - 1))
 
-    if float(eps) <= eps0:
-        idx = (y.long() - 1).clamp(min=0, max=d - 1)
-        out = torch.zeros(d)
-        out[idx] = 1.0
-        return out
 
-    tau = c * torch.log1p(
-        torch.tensor(eps, dtype=torch.float32) / torch.tensor(eps0, dtype=torch.float32)
+def label_bounds(S, N, J, m_gen, D, eps_tol=EPS_MAX):
+    """
+    Certified bounds L <= m_*(A; eps_tol, K) <= U on the largest attainable
+    Jordan block of Eq. (1) for A = S N S^{-1} (padded to A (+) 0 of size D
+    if D > d), with K = KAPPA_FACTOR * D
+    (plan 2026-10-12_certified_interval_targets, §1-§4).
+
+    L = m_gen is proved by the witness (S, J): S^{-1} A S - J = N - J; it is
+    accepted if kappa(S) <= K and ||N - J||_2 <= eps_tol, both checked with
+    rounding allowances. For D > d the witness is S (+) c I with
+    c in [sigma_min(S), sigma_max(S)], which has the same condition number.
+
+    U comes from the exclusion test (``exclusion_upper_bound``) with upper
+    bounds s_{p,j} >= sigma_j(A^p), the smaller of
+      - direct:     SVD of S N^p S^{-1} plus the allowance tau_dir_p,
+      - similarity: kappa(S) * (SVD of N^p plus the allowance tau_N_p).
+    A^p is never formed from the observed A, whose powers have large rounding
+    errors. All computations are float64 (CPU).
+
+    Parameters:
+        S, N, J: np.ndarray (d, d) returned by ``generate_matrix``.
+        m_gen: largest block of J (the generator label).
+        D: dimension seen by the model, D >= d.
+        eps_tol: fitting tolerance eps of Eq. (1).
+
+    Returns:
+        (L, U) with 1 <= L <= U <= D, or None if the witness check fails
+        (then the sample has to be rejected).
+
+    Raises:
+        RuntimeError if U < L, which contradicts the Proposition of §2.
+    """
+    n = S.shape[0]
+    K = KAPPA_FACTOR * D
+    u = UNIT_ROUNDOFF
+    svd_rel = ROUNDING_SAFETY * n * u  # relative accuracy of computed singular values
+
+    # Certified upper bound on kappa(S).
+    sv_S = np.linalg.svd(S, compute_uv=False)
+    delta = svd_rel * sv_S[0]
+    if sv_S[-1] <= delta:
+        return None
+    kappa = (sv_S[0] + delta) / (sv_S[-1] - delta)
+
+    # Witness check (§1). N - J is exact in float64: entries of N on the ones
+    # of J lie in [0.5, 2] (Sterbenz), the others are copied.
+    residual = np.linalg.norm(N - J, 2) * (1 + svd_rel)
+    if kappa > K or residual > eps_tol:
+        return None
+
+    # P = largest p <= D - 1 with beta_p = (1 + eps)^p - 1 < 1.
+    P = 0
+    while P + 1 <= D - 1 and (1 + eps_tol) ** (P + 1) - 1 < 1:
+        P += 1
+    if P == 0:
+        return m_gen, D
+
+    # Powers N^p, p = 1..P, by repeated multiplication: (P, n, n).
+    powers = [N]
+    for _ in range(P - 1):
+        powers.append(powers[-1] @ N)
+    N_pow = np.stack(powers)
+
+    p = np.arange(1, P + 1)[:, None]  # (P, 1)
+    nu_p = (np.linalg.norm(N, 2) * (1 + svd_rel)) ** p  # >= ||N||^p >= ||N^p||
+
+    # Direct bound (§3, §4): powers, inverse, two products and the SVD.
+    sv_direct = np.linalg.svd(S @ N_pow @ np.linalg.inv(S), compute_uv=False)
+    tau_dir = (
+        ROUNDING_SAFETY
+        * u
+        * nu_p
+        * ((p - 1) * n**2 * kappa + n**2 * kappa**2 + 2 * n**2 * kappa + n * kappa)
     )
-    logits = -((k - y) ** 2) / (2 * tau**2)
-    return torch.softmax(logits, dim=-1)
+    # Similarity bound: sigma_j(S N^p S^{-1}) <= kappa(S) sigma_j(N^p).
+    sv_N = np.linalg.svd(N_pow, compute_uv=False)
+    tau_N = ROUNDING_SAFETY * u * nu_p * ((p - 1) * n**2 + n)
+
+    s = np.minimum(sv_direct + tau_dir, kappa * (sv_N + tau_N))  # (P, n)
+    # Padding: sigma_j((A (+) 0)^p) = 0 for j > n.
+    s = np.concatenate([s, np.zeros((P, D - n))], axis=1)
+    # sigma_j <= sigma_i for i <= j, so the running minimum is still a bound.
+    s = np.minimum.accumulate(s, axis=1)
+
+    U = exclusion_upper_bound(s, D, eps_tol, K)
+    if U < m_gen:
+        raise RuntimeError(
+            f"Certified bounds contradict each other: L={m_gen} > U={U}."
+        )
+    return m_gen, U
+
+
+def interval_target(L, U, D):
+    """
+    Uniform target on the certified interval [L, U] (plan
+    2026-10-12_certified_interval_targets, §5):
+        q_i = 1{L <= i <= U} / (U - L + 1),   i = 1, ..., D.
+    One-hot at L if L = U.
+
+    Returns:
+        torch.Tensor of shape (D,), float32, on CPU.
+    """
+    out = torch.zeros(D)
+    out[L - 1 : U] = 1.0 / (U - L + 1)
+    return out
 
 
 def generate_dataset(
@@ -231,26 +361,37 @@ def generate_dataset(
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
       2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
       3. features = Schur powers; matrices failing the doubling test
-         (``doubling_error > DOUBLING_TOL``) are rejected and resampled.
+         (``doubling_error > DOUBLING_TOL``) are rejected and resampled,
+         unless ``USE_DOUBLING_TEST`` is False;
+      4. certified bounds L = m <= m_* <= U (``label_bounds``); matrices
+         whose witness check fails (possible only for eps within rounding
+         of EPS_MAX) are rejected and resampled.
     No rescaling by rho is applied, hence rho(A) <= ||J|| + eps <= 1 + eps.
 
     A fixed eps is obtained with ``eps_range=(eps, eps)``, ``no_eps_rate=0``.
 
     Parameters:
         d: dimension of the generated matrices (d_2 in Eq. (14)).
+        eps_range: range of the noise magnitude; eps_range[1] <= EPS_MAX is
+            required for the witness of the lower bound.
         pad_to: dimension d_1 >= d seen by the model, or None (= d).
 
     Returns:
         dict with
-          "labels":   torch.long (N,), class index m - 1,
+          "labels":   torch.long (N,), class index m - 1 = L - 1 of the
+                      generator label (= certified lower bound),
+          "upper":    torch.long (N,), class index U - 1 of the certified
+                      upper bound,
           "features": torch.float32 (N, D, D*D), D = pad_to or d,
-          "targets":  torch.float32 (N, D), soft targets q_{m, eps},
+          "targets":  torch.float32 (N, D), interval targets on [L, U],
           "eps":      np.ndarray (N,), perturbation magnitude ||eps E||_2,
           "rho":      np.ndarray (N,), spectral radius rho(A),
           "cond_S":   np.ndarray (N,), kappa_2(S).
     """
+    if eps_range[1] > EPS_MAX:
+        raise ValueError(f"eps_range[1] = {eps_range[1]} exceeds EPS_MAX = {EPS_MAX}.")
     D = d if pad_to is None else pad_to
-    labels, features, targets, epss, rhos, conds = [], [], [], [], [], []
+    labels, uppers, features, targets, epss, rhos, conds = [], [], [], [], [], [], []
 
     for max_block_size in range(1, d + 1):
         print(
@@ -261,7 +402,7 @@ def generate_dataset(
         accepted = 0
         while accepted < matrices_per_class:
             eps = sample_eps(eps_range, no_eps_rate)
-            A, rho, cond_S = generate_matrix(d, max_block_size, eps)
+            A, rho, cond_S, S, N, J = generate_matrix(d, max_block_size, eps)
             # rho-normalisation is disabled. Dividing by rho replaces J by
             # J / rho, which is not a Jordan matrix (superdiagonal 1 / rho);
             # writing J / rho = D J D^{-1}, D = diag(rho^i), the constraint
@@ -277,18 +418,25 @@ def generate_dataset(
                 A = M
 
             powers = per_power_features(A)
-            if doubling_error(powers) <= DOUBLING_TOL:
-                labels.append(max_block_size - 1)
-                features.append(powers.reshape(D, D * D))
-                targets.append(soft_target(max_block_size, eps, D))
-                epss.append(eps)
-                rhos.append(rho)
-                conds.append(cond_S)
-                accepted += 1
+            if USE_DOUBLING_TEST and doubling_error(powers) > DOUBLING_TOL:
+                continue
+            bounds = label_bounds(S, N, J, max_block_size, D)
+            if bounds is None:
+                continue
+            L, U = bounds
+            labels.append(L - 1)
+            uppers.append(U - 1)
+            features.append(powers.reshape(D, D * D))
+            targets.append(interval_target(L, U, D))
+            epss.append(eps)
+            rhos.append(rho)
+            conds.append(cond_S)
+            accepted += 1
         print("Done.")
 
     return {
         "labels": torch.tensor(labels, dtype=torch.long),
+        "upper": torch.tensor(uppers, dtype=torch.long),
         "features": torch.tensor(np.stack(features), dtype=torch.float32),
         "targets": torch.stack(targets),
         "eps": np.array(epss, dtype=float),
@@ -301,13 +449,15 @@ def generate_dataset(
 # Model (Sec. 3.2, Fig. 3, Table 1)
 # ----------------------------------------------------------------------------
 class MatrixEncoder(nn.Module):
-    """Dimension-specific encoder E_d: R^{d x d} -> R^{d_latent}; MLP with
-    three hidden layers of width 128 and ReLU activations."""
+    """Dimension-specific encoder E_d: R^{d^2 + 1} -> R^{d_latent}; MLP with
+    three hidden layers of width 128 and ReLU activations. The input of token
+    k is [vec(T^k); k/d], i.e. the power together with its normalised index
+    (plan 2026-10-11_small_campaign_positional_encoding)."""
 
     def __init__(self, d, out_dim=32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(d * d, 128),
+            nn.Linear(d * d + 1, 128),
             nn.ReLU(),
             nn.Linear(128, 128),
             nn.ReLU(),
@@ -336,7 +486,8 @@ class JordanClassifier(nn.Module):
 
 class JordanTransformer(nn.Module):
     """Dimension-independent Transformer encoder (2 layers, 4 heads,
-    feed-forward width 4 * dim). No positional encoding is used."""
+    feed-forward width 4 * dim). It has no positional encoding of its own; the
+    power index k is given to the encoders E_d (see ``JordanNet.forward``)."""
 
     def __init__(self, dim, num_layers=2, num_heads=4):
         super().__init__()
@@ -416,6 +567,13 @@ class JordanNet(nn.Module):
             attention matrices and the encoder outputs y_k (B, d, d_latent)
             before the LayerNorm.
         """
+        # Append k/d, k = 1..d, as an extra input column: (B, d, d*d + 1).
+        # Without it the model is a permutation-invariant function of the
+        # set {T^1, ..., T^d} (encoders act per token, no PE, mean pooling).
+        k = torch.arange(1, d + 1, dtype=features.dtype, device=features.device)
+        k_col = (k / d).view(1, d, 1).expand(features.shape[0], d, 1)
+        features = torch.cat([features, k_col], dim=-1)
+
         Z_e = self.encoders[str(d)](features)  # (B, d, d_latent)
         Z = self.norm(Z_e)
 
@@ -463,17 +621,30 @@ def load_model(path, dimensions, device="cpu"):
 # ----------------------------------------------------------------------------
 # Training (Sec. 3.3)
 # ----------------------------------------------------------------------------
-def kl_loss(logits, target_dist, reduction="batchmean"):
+def emd_loss(logits, target_dist, reduction="mean"):
     """
-    KL divergence D_KL(q || q_hat), Eq. (13), with q_hat = softmax(logits).
+    Squared Earth Mover's Distance between q_hat = softmax(logits) and the
+    target q over the ordered classes (plan
+    2026-10-12_certified_interval_targets, §6):
+        L_EMD = sum_k (F_hat_k - F_k)^2,
+    with the CDFs F_hat_k = sum_{i<=k} q_hat_i and F_k = sum_{i<=k} q_i.
+    Summed (not averaged) over k, so that for one-hot q_hat = e_a, q = e_b
+    it equals the class error |a - b|.
 
     Parameters:
         logits: (B, C); target_dist: (B, C), rows sum to 1.
-        reduction: "batchmean" (average over the batch) or "none" (elementwise;
-            sum over the last dimension for per-sample values).
+        reduction: "mean" (average over the batch) or "none" (per sample, (B,)).
     """
-    log_probs = torch.log_softmax(logits, dim=-1)
-    return torch.nn.functional.kl_div(log_probs, target_dist, reduction=reduction)
+    # CDF as a product with the upper-triangular ones matrix T, T[i, k] =
+    # 1{i <= k}: F = q T. Equivalent to torch.cumsum, whose backward crashes
+    # on DirectML.
+    C = logits.shape[-1]
+    T = torch.ones(C, C, dtype=logits.dtype, device=logits.device).triu()
+    diff = (torch.softmax(logits, dim=-1) - target_dist.to(logits.dtype)) @ T
+    per_sample = (diff**2).sum(dim=-1)
+    if reduction == "none":
+        return per_sample
+    return per_sample.mean()
 
 
 def train_jordan_net(
@@ -490,7 +661,8 @@ def train_jordan_net(
 ):
     """
     Train ``model`` with Adam, cosine annealing (no restarts), an 80/20
-    train/validation split and early stopping on the validation KL loss.
+    train/validation split and early stopping on the validation EMD loss
+    (``emd_loss``).
 
     Only the encoders and heads of the dimensions in ``datasets`` (and the
     Transformer if ``train_transformer``) are optimised. Within an epoch the
@@ -566,7 +738,7 @@ def train_jordan_net(
                 batch_dist = batch_dist.to(device)
 
                 optimizer.zero_grad()
-                loss = kl_loss(model(d, batch_features), batch_dist)
+                loss = emd_loss(model(d, batch_features), batch_dist)
 
                 if loss.isnan():
                     print("NaN loss encountered, stopping training.")
@@ -586,7 +758,7 @@ def train_jordan_net(
                 for batch_features, batch_dist in val_loaders[d]:
                     batch_features = batch_features.to(device)
                     batch_dist = batch_dist.to(device)
-                    loss = kl_loss(model(d, batch_features), batch_dist)
+                    loss = emd_loss(model(d, batch_features), batch_dist)
                     val_loss += loss.item() * batch_features.size(0)
         val_loss /= n_val
 
@@ -624,7 +796,15 @@ def train_jordan_net(
 # ----------------------------------------------------------------------------
 # Evaluation (Sec. 4.1)
 # ----------------------------------------------------------------------------
-RESULT_COLUMNS = ["true_class", "pred_class", "kl_loss", "E_norm", "S_cond", "rad"]
+RESULT_COLUMNS = [
+    "lower_class",
+    "upper_class",
+    "pred_class",
+    "emd_loss",
+    "E_norm",
+    "S_cond",
+    "rad",
+]
 
 
 def evaluate(
@@ -643,9 +823,10 @@ def evaluate(
     ``chunk_size`` matrices per class to bound memory.
 
     Returns:
-        dict with lists keyed by ``RESULT_COLUMNS``: class indices (m - 1),
-        predicted class indices (argmax of q_hat), per-sample KL divergence,
-        eps, kappa(S) and rho(A).
+        dict with lists keyed by ``RESULT_COLUMNS``: class indices L - 1 and
+        U - 1 of the certified bounds (L = generator label m), predicted
+        class indices (argmax of q_hat), per-sample EMD loss, eps, kappa(S)
+        and rho(A).
     """
     model.eval()
     d_model = d if pad_to is None else pad_to
@@ -660,7 +841,8 @@ def evaluate(
             no_eps_rate=no_eps_rate,
             pad_to=pad_to,
         )
-        results["true_class"].extend(data["labels"].tolist())
+        results["lower_class"].extend(data["labels"].tolist())
+        results["upper_class"].extend(data["upper"].tolist())
         results["E_norm"].extend(data["eps"].tolist())
         results["S_cond"].extend(data["cond_S"].tolist())
         results["rad"].extend(data["rho"].tolist())
@@ -673,11 +855,11 @@ def evaluate(
         with torch.no_grad():
             for batch_features, batch_dists in loader:
                 logits = model(d_model, batch_features.to(device))
-                loss = kl_loss(logits, batch_dists.to(device), reduction="none")
+                loss = emd_loss(logits, batch_dists.to(device), reduction="none")
                 results["pred_class"].extend(
                     torch.argmax(logits, dim=-1).cpu().tolist()
                 )
-                results["kl_loss"].extend(loss.sum(dim=-1).cpu().tolist())
+                results["emd_loss"].extend(loss.cpu().tolist())
 
     return results
 
