@@ -30,6 +30,7 @@ from jordan_transformer.jordan import (
     PHASE2_DIMENSIONS,
     generate_dataset,
     load_model,
+    power_features,
 )
 
 D = 15
@@ -61,13 +62,14 @@ model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
 plot_data = {}
 for eps in EPSILONS:
     # Same distribution as the test sets with a fixed eps: A = S (J + eps E) S^-1
-    # with kappa(S) < 200 d and the doubling filter (Sec. 3.1-3.2).
+    # with kappa(S) < 200 d (Sec. 3.1).
     data = generate_dataset(D, NUM_SAMPLES, eps_range=(eps, eps), no_eps_rate=0)
+    inputs = torch.as_tensor(data["inputs"], dtype=torch.float64)
     enc_rows = []
     att_rows = []
 
     for max_block_size in range(1, D + 1):
-        features = data["features"][data["labels"] == max_block_size - 1]
+        features = power_features(inputs[data["labels"] == max_block_size - 1])
         with torch.no_grad():
             _, att_weights, enc_outputs = model(D, features, return_attention=True)
 

@@ -3,9 +3,10 @@ Small experimental campaign: quick check of the current model on d = 4 and 8.
 
 Plan: ``plans/2026-10-11_small_campaign_positional_encoding.md``.
 
-Used to test architecture changes cheaply before the full pipeline: run it
-once for the current model (``RUN_NAME = "baseline"``), change the model, set
-a new ``RUN_NAME`` and run it again; both runs then use the same data.
+Used to test changes cheaply before the full pipeline. The run name is
+derived from the network input settings of ``jordan.py``, so different
+settings can be compared on the same data, e.g.
+    JORDAN_INPUT=raw JORDAN_POWERS=single python -m jordan_transformer.experiment_small
 
 For every seed s the training sets are generated with numpy/random seeded
 with s, the model is built right after ``torch.manual_seed(s)`` and trained
@@ -31,6 +32,8 @@ import torch
 
 from jordanutils import get_device
 from jordan_transformer.jordan import (
+    NETWORK_INPUT,
+    POWERS_PRECISION,
     RESULTS_DIR,
     JordanNet,
     evaluate,
@@ -42,7 +45,10 @@ from jordan_transformer.make_tables import EPS_BINS, bin_metrics
 
 # Runs before 2026-10-12 (e.g. "baseline") used the soft target and KL loss;
 # their result files have other columns and cannot be summarised any more.
-RUN_NAME = "interval_emd"
+# Runs before 2026-10-17 ("interval_emd") used the doubling filter.
+# The run name follows the network input settings of jordan.py (environment
+# variables JORDAN_INPUT and JORDAN_POWERS), e.g. "schur_double".
+RUN_NAME = f"{NETWORK_INPUT}_{POWERS_PRECISION}"
 DIMENSIONS = [4, 8]
 SEEDS = [0, 1]
 TRAIN_MATRICES_PER_CLASS = 2000

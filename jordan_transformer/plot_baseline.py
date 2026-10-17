@@ -15,8 +15,7 @@ Run from the repository root:
 
 # TODO(A2): the baseline has to be reworked before rerunning this figure:
 #   - the rank tolerance uses the true eps of each matrix (oracle),
-#   - the baseline is evaluated without the doubling filter, on different
-#     matrices than the model,
+#   - the baseline is evaluated on different matrices than the model,
 #   - baseline classes are 1-based, model classes in the CSV are 0-based.
 
 import os
