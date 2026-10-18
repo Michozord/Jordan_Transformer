@@ -18,7 +18,6 @@ import numpy as np
 import scipy
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
 
 # ----------------------------------------------------------------------------
 # Paths and experiment constants shared by all scripts
@@ -40,10 +39,21 @@ PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7]
 
 KAPPA_FACTOR = 200  # kappa_max = 200 d, constraint on kappa(S) in Eq. (1)
 EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
-DOUBLING_TOL = 1e-12  # threshold of the doubling test (Sec. 3.2)
-# JORDAN_DOUBLING_TEST=0 disables the doubling filter in ``generate_dataset``
-# (training and test sets), to measure its impact.
-USE_DOUBLING_TEST = os.environ.get("JORDAN_DOUBLING_TEST", "1") != "0"
+
+# Network input (plan 2026-10-17_certified_algorithm_and_hybrid, §7-§8.3):
+# JORDAN_INPUT = "schur": powers of the real Schur form T of A (default);
+#                "raw":   powers of A itself.
+# JORDAN_POWERS = "single": powers computed in float32 on the device (default);
+#                 "double": powers computed in float64 (on the device if it is
+#                 CUDA, otherwise on the CPU), then rounded to float32.
+# Defaults chosen by the small campaign of 2026-10-17 (d = 4, 8, 2 seeds):
+# Schur input clearly better than raw at d = 8; single = double precision.
+NETWORK_INPUT = os.environ.get("JORDAN_INPUT", "schur")
+POWERS_PRECISION = os.environ.get("JORDAN_POWERS", "single")
+
+# Processes for the certified lower labels in ``generate_dataset``
+# (JORDAN_WORKERS; default: all CPUs but two).
+WORKERS = int(os.environ.get("JORDAN_WORKERS", max(1, (os.cpu_count() or 2) - 2)))
 
 # Rounding model of the label bounds (plan 2026-10-12_certified_interval_targets, §4)
 UNIT_ROUNDOFF = np.finfo(np.float64).eps / 2  # u = 2^-53
@@ -157,50 +167,78 @@ def sample_eps(eps_range, no_eps_rate):
     return np.exp(np.random.uniform(np.log(eps_range[0]), np.log(eps_range[1])))
 
 
-def per_power_features(A):
+def network_input(A, kind=None):
     """
-    Model input sequence: powers of the real Schur form of A.
+    Base matrix X of the model input (whose powers X, ..., X^d the model sees).
 
-    With A = Z T Z^T (Z orthogonal, T quasi-upper-triangular) we return
-    (T, T^2, ..., T^d). Since T^k = Z^T A^k Z, the Jordan structure, ranks
-    and 2-norms are those of A^k. Powers are computed by repeated
-    right-multiplication, T^k = T^{k-1} T.
-
-    Returns:
-        np.ndarray of shape (d, d, d); entry [k-1] is T^k.
-    """
-    d = A.shape[0]
-    T, _ = scipy.linalg.schur(A)
-
-    powers = [T]
-    for _ in range(d - 1):
-        powers.append(powers[-1] @ T)
-    return np.stack(powers)
-
-
-def doubling_error(powers):
-    """
-    Numerical-stability check of the computed powers (doubling test, Sec. 3.2).
-
-    For k = 1, ..., floor(m/2), with P_k the computed k-th power, computes the
-    relative error
-        delta_k = ||P_{2k} - P_k^2||_2 / ||P_k||_2^2
-    (absolute error if ||P_k||_2 = 0) and returns max_k delta_k.
+    kind = "schur": the real Schur form T of A = Z T Z^T (Z orthogonal, T
+    quasi-upper-triangular). T^k = Z^T A^k Z, so the Jordan structure, ranks
+    and 2-norms are those of A^k; T is a more canonical input than A.
+    kind = "raw": A itself. Default: ``NETWORK_INPUT``.
 
     Parameters:
-        powers: sequence of m matrices, powers[k-1] = P_k.
+        A: np.ndarray (d, d), float64.
+    Returns:
+        np.ndarray (d, d), float64.
     """
-    m = len(powers)
-    if m < 2:
-        raise ValueError("Not enough powers for doubling test.")
+    kind = NETWORK_INPUT if kind is None else kind
+    if kind == "schur":
+        return scipy.linalg.schur(A)[0]
+    if kind == "raw":
+        return A
+    raise ValueError(f"Unknown network input {kind!r}.")
 
-    errors = []
-    for k in range(1, m // 2 + 1):
-        Pk = powers[k - 1]
-        residual = np.linalg.norm(powers[2 * k - 1] - Pk @ Pk, 2)
-        denom = np.linalg.norm(Pk, ord=2) ** 2
-        errors.append(residual if denom == 0 else residual / denom)
-    return max(errors)
+
+def power_storage(inputs, device):
+    """
+    Put the base matrices where their powers are computed (``power_features``):
+    "double" -> float64 on the device if it is CUDA, else on the CPU
+    (DirectML has no float64); "single" -> float32 on the device.
+
+    Parameters:
+        inputs: np.ndarray (N, D, D), float64 (from ``network_input``).
+    Returns:
+        torch.Tensor (N, D, D).
+    """
+    X = torch.as_tensor(inputs, dtype=torch.float64)
+    if POWERS_PRECISION == "single":
+        return X.float().to(device)
+    if torch.device(device).type == "cuda":
+        return X.to(device)
+    return X
+
+
+def power_features(X):
+    """
+    Model input sequence (X, X^2, ..., X^D) by repeated right-multiplication,
+    X^k = X^{k-1} X, computed in the dtype and on the device of X.
+
+    Parameters:
+        X: torch.Tensor (B, D, D).
+    Returns:
+        torch.Tensor (B, D, D*D), float32; row k-1 is vec(X^k).
+    """
+    powers = [X]
+    for _ in range(X.shape[-1] - 1):
+        powers.append(powers[-1] @ X)
+    return torch.stack(powers, dim=1).flatten(2).float()
+
+
+def predict_logits(model, D, X, device, batch_size=256):
+    """
+    Logits of ``model`` for base matrices X (already placed by
+    ``power_storage``), in batches: powers, then the forward pass on
+    ``device``.
+
+    Returns:
+        torch.Tensor (N, D) on the CPU.
+    """
+    out = []
+    with torch.no_grad():
+        for i in range(0, X.shape[0], batch_size):
+            feats = power_features(X[i : i + batch_size]).to(device)
+            out.append(model(D, feats).cpu())
+    return torch.cat(out)
 
 
 def exclusion_upper_bound(s, D, eps_tol, K):
@@ -346,27 +384,59 @@ def interval_target(L, U, D):
     return out
 
 
+def lower_label(A, m_gen):
+    """
+    Lower label L = max(m_gen, L_A) of one matrix (the rule of
+    ``generate_dataset``), with L_A from the certified search on A
+    (``certify.lower_bound``, label margin). Returns int.
+    """
+    from jordan_transformer.certify import LABEL_MARGIN, lower_bound
+
+    return max(int(m_gen), lower_bound(A, margin=LABEL_MARGIN).L)
+
+
+def _map(fn, tasks, workers):
+    """map(fn, tasks), in ``workers`` processes if workers > 1. Scripts that
+    call it must be guarded by ``if __name__ == "__main__"`` (Windows starts
+    workers by re-importing the main module)."""
+    if workers <= 1:
+        return [fn(t) for t in tasks]
+    from multiprocessing import Pool
+
+    with Pool(workers) as pool:
+        return pool.map(fn, tasks, chunksize=4)
+
+
 def generate_dataset(
     d,
     matrices_per_class,
     eps_range=(1e-16, 0.1),
     no_eps_rate=0.1,
     pad_to=None,
+    search_all=False,
+    workers=None,
 ):
     """
     Generate ``matrices_per_class`` matrices of the form (10) for every
-    largest block size m = 1, ..., d.
+    generator block size m = 1, ..., d, with their certified labels
+    (plan 2026-10-17_certified_algorithm_and_hybrid, §5.1).
 
     Each matrix:
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
       2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
-      3. features = Schur powers; matrices failing the doubling test
-         (``doubling_error > DOUBLING_TOL``) are rejected and resampled,
-         unless ``USE_DOUBLING_TEST`` is False;
-      4. certified bounds L = m <= m_* <= U (``label_bounds``); matrices
+      3. generator bounds m_gen <= m_* <= U (``label_bounds``); matrices
          whose witness check fails (possible only for eps within rounding
-         of EPS_MAX) are rejected and resampled.
+         of EPS_MAX) are rejected and resampled;
+      4. lower label L = max(m_gen, L_A), where L_A is the largest block for
+         which the certified algorithm (``certify.lower_bound``) finds a
+         certificate from A alone. The search runs only where m_gen < U
+         (elsewhere the answer is known), or on every matrix if
+         ``search_all`` (needed to measure the search, ``evaluate_hybrid``).
+    This is the only way labels are made: L = m_gen alone is not used.
     No rescaling by rho is applied, hence rho(A) <= ||J|| + eps <= 1 + eps.
+    The model input is not precomputed: only the base matrix X
+    (``network_input``) is stored; its powers are computed per batch
+    (``power_features``).
 
     A fixed eps is obtained with ``eps_range=(eps, eps)``, ``no_eps_rate=0``.
 
@@ -375,23 +445,38 @@ def generate_dataset(
         eps_range: range of the noise magnitude; eps_range[1] <= EPS_MAX is
             required for the witness of the lower bound.
         pad_to: dimension d_1 >= d seen by the model, or None (= d).
+        search_all: search every matrix, not only those with m_gen < U.
+        workers: processes for the searches (default ``WORKERS``).
 
     Returns:
-        dict with
-          "labels":   torch.long (N,), class index m - 1 = L - 1 of the
-                      generator label (= certified lower bound),
-          "upper":    torch.long (N,), class index U - 1 of the certified
-                      upper bound,
-          "features": torch.float32 (N, D, D*D), D = pad_to or d,
+        dict with (N = d * matrices_per_class, D = pad_to or d)
+          "labels":   torch.long (N,), class index L - 1 of the lower label
+                      L = max(m_gen, L_A),
+          "upper":    torch.long (N,), class index U - 1 of the upper label,
+          "A":        np.ndarray (N, D, D), float64, the matrices,
+          "inputs":   np.ndarray (N, D, D), float64, ``network_input(A)``,
           "targets":  torch.float32 (N, D), interval targets on [L, U],
+          "m_gen":    np.ndarray (N,), generator block,
+          "L_A", "U_A": np.ndarray (N,), bounds from A alone (L_A = m_gen
+                      where not searched),
+          "mu_best":  np.ndarray (N, D), block sizes of the best certificate
+                      found (zero-padded; zeros where not searched),
+          "n_tries", "tries_to_final", "seconds", "searched": search
+                      statistics (np.ndarray (N,)),
           "eps":      np.ndarray (N,), perturbation magnitude ||eps E||_2,
           "rho":      np.ndarray (N,), spectral radius rho(A),
           "cond_S":   np.ndarray (N,), kappa_2(S).
+
+    Raises:
+        RuntimeError if L_A > U (a certificate contradicts the exclusion test).
     """
+    from jordan_transformer.certify import search_record
+
     if eps_range[1] > EPS_MAX:
         raise ValueError(f"eps_range[1] = {eps_range[1]} exceeds EPS_MAX = {EPS_MAX}.")
     D = d if pad_to is None else pad_to
-    labels, uppers, features, targets, epss, rhos, conds = [], [], [], [], [], [], []
+    workers = WORKERS if workers is None else workers
+    m_gen, uppers, matrices, epss, rhos, conds = [], [], [], [], [], []
 
     for max_block_size in range(1, d + 1):
         print(
@@ -408,37 +493,52 @@ def generate_dataset(
             # writing J / rho = D J D^{-1}, D = diag(rho^i), the constraint
             # kappa(S) <= 200 d of Eq. (1) would only hold up to a factor
             # rho^(d-1). Without it, rho(A) <= ||J|| + eps <= 1 + eps_max.
-            # if rho > 1:
-            #     A /= rho
-            #     eps /= rho
-            #     rho = 1.0
             if D > d:
                 M = np.zeros((D, D))
                 M[:d, :d] = A
                 A = M
 
-            powers = per_power_features(A)
-            if USE_DOUBLING_TEST and doubling_error(powers) > DOUBLING_TOL:
-                continue
             bounds = label_bounds(S, N, J, max_block_size, D)
             if bounds is None:
                 continue
-            L, U = bounds
-            labels.append(L - 1)
-            uppers.append(U - 1)
-            features.append(powers.reshape(D, D * D))
-            targets.append(interval_target(L, U, D))
+            m_gen.append(bounds[0])
+            uppers.append(bounds[1])
+            matrices.append(A)
             epss.append(eps)
             rhos.append(rho)
             conds.append(cond_S)
             accepted += 1
         print("Done.")
 
+    matrices = np.stack(matrices)
+    m_gen, uppers = np.array(m_gen), np.array(uppers)
+    search = np.ones(len(m_gen), dtype=bool) if search_all else m_gen < uppers
+    print(f"Certified lower labels: searching {search.sum()} of {len(m_gen)} matrices.")
+    records = _map(search_record, list(zip(matrices, m_gen, uppers, search)), workers)
+
+    L_A = np.array([r["L_A"] for r in records])
+    if np.any(L_A > uppers):
+        raise RuntimeError("Contradiction L_A > U: a certificate or a bound is wrong.")
+    lower = np.maximum(m_gen, L_A)
+    mu_best = np.zeros((len(records), D), dtype=int)
+    for i, r in enumerate(records):
+        mu_best[i, : len(r["mu"])] = r["mu"]
     return {
-        "labels": torch.tensor(labels, dtype=torch.long),
-        "upper": torch.tensor(uppers, dtype=torch.long),
-        "features": torch.tensor(np.stack(features), dtype=torch.float32),
-        "targets": torch.stack(targets),
+        "labels": torch.tensor(lower - 1, dtype=torch.long),
+        "upper": torch.tensor(uppers - 1, dtype=torch.long),
+        "A": matrices,
+        "inputs": np.stack([network_input(A) for A in matrices]),
+        "targets": torch.stack(
+            [interval_target(int(l), int(u), D) for l, u in zip(lower, uppers)]
+        ),
+        "m_gen": m_gen,
+        "L_A": L_A,
+        "U_A": np.array([r["U_A"] for r in records]),
+        "mu_best": mu_best,
+        "n_tries": np.array([r["n_tries"] for r in records]),
+        "tries_to_final": np.array([r["tries_to_final"] for r in records]),
+        "seconds": np.array([r["seconds"] for r in records]),
+        "searched": np.array([r["searched"] for r in records]),
         "eps": np.array(epss, dtype=float),
         "rho": np.array(rhos, dtype=float),
         "cond_S": np.array(conds, dtype=float),
@@ -668,8 +768,13 @@ def train_jordan_net(
     Transformer if ``train_transformer``) are optimised. Within an epoch the
     dimensions are processed one after another.
 
+    The base matrices of all samples are placed once by ``power_storage``
+    (on the device where possible); the powers are computed per batch.
+
     Parameters:
-        datasets: dict d -> dataset returned by ``generate_dataset``.
+        datasets: dict d -> dataset with the keys "inputs" (np.ndarray
+            (N, d, d), base matrices) and "targets" (torch (N, d)), e.g. from
+            ``generate_dataset``.
         checkpoint_path: the best model (lowest validation loss) is saved here
             and loaded back at the end of training; the returned model is
             this best model.
@@ -688,28 +793,24 @@ def train_jordan_net(
         with open(history_path, "w", newline="") as f:
             csv.writer(f).writerow(["epoch", "train_loss", "val_loss", "lr"])
 
-    train_loaders = {}
-    val_loaders = {}
+    data, split = {}, {}
     for d in training_dimensions:
-        features = datasets[d]["features"]
-        targets = datasets[d]["targets"]
-
+        X = power_storage(datasets[d]["inputs"], device)
+        data[d] = (X, datasets[d]["targets"].to(X.device))
         # Split train/validation (80/20)
-        n_samples = features.size(0)
+        n_samples = X.shape[0]
         idx = torch.randperm(n_samples)
-        train_idx = idx[: int(0.8 * n_samples)]
-        val_idx = idx[int(0.8 * n_samples) :]
+        split[d] = (idx[: int(0.8 * n_samples)], idx[int(0.8 * n_samples) :])
 
-        train_loaders[d] = DataLoader(
-            TensorDataset(features[train_idx], targets[train_idx]),
-            batch_size=batch_size,
-            shuffle=True,
-        )
-        val_loaders[d] = DataLoader(
-            TensorDataset(features[val_idx], targets[val_idx]),
-            batch_size=batch_size,
-            shuffle=False,
-        )
+    def batches(d, which, shuffle):
+        """(features on device, targets on device) for one pass over a split."""
+        X, targets = data[d]
+        idx = split[d][which]
+        if shuffle:
+            idx = idx[torch.randperm(len(idx))]
+        for i in range(0, len(idx), batch_size):
+            b = idx[i : i + batch_size].to(X.device)
+            yield power_features(X[b]).to(device), targets[b].to(device)
 
     model.to(device)
 
@@ -723,8 +824,8 @@ def train_jordan_net(
     optimizer = torch.optim.Adam(parameters, lr=lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=num_epochs)
 
-    n_train = sum(len(train_loaders[d].dataset) for d in training_dimensions)
-    n_val = sum(len(val_loaders[d].dataset) for d in training_dimensions)
+    n_train = sum(len(split[d][0]) for d in training_dimensions)
+    n_val = sum(len(split[d][1]) for d in training_dimensions)
     best_val_loss = float("inf")
     epochs_no_improve = 0
 
@@ -733,10 +834,7 @@ def train_jordan_net(
         model.train()
         train_loss = 0.0
         for d in training_dimensions:
-            for batch_features, batch_dist in train_loaders[d]:
-                batch_features = batch_features.to(device)
-                batch_dist = batch_dist.to(device)
-
+            for batch_features, batch_dist in batches(d, 0, shuffle=True):
                 optimizer.zero_grad()
                 loss = emd_loss(model(d, batch_features), batch_dist)
 
@@ -755,9 +853,7 @@ def train_jordan_net(
         val_loss = 0.0
         with torch.no_grad():
             for d in training_dimensions:
-                for batch_features, batch_dist in val_loaders[d]:
-                    batch_features = batch_features.to(device)
-                    batch_dist = batch_dist.to(device)
+                for batch_features, batch_dist in batches(d, 1, shuffle=False):
                     loss = emd_loss(model(d, batch_features), batch_dist)
                     val_loss += loss.item() * batch_features.size(0)
         val_loss /= n_val
@@ -799,6 +895,7 @@ def train_jordan_net(
 RESULT_COLUMNS = [
     "lower_class",
     "upper_class",
+    "gen_class",
     "pred_class",
     "emd_loss",
     "E_norm",
@@ -824,7 +921,8 @@ def evaluate(
 
     Returns:
         dict with lists keyed by ``RESULT_COLUMNS``: class indices L - 1 and
-        U - 1 of the certified bounds (L = generator label m), predicted
+        U - 1 of the labels (L = max(m_gen, L_A), see ``generate_dataset``),
+        the generator block m_gen - 1 ("gen_class"), predicted
         class indices (argmax of q_hat), per-sample EMD loss, eps, kappa(S)
         and rho(A).
     """
@@ -842,24 +940,17 @@ def evaluate(
             pad_to=pad_to,
         )
         results["lower_class"].extend(data["labels"].tolist())
+        results["gen_class"].extend((data["m_gen"] - 1).tolist())
         results["upper_class"].extend(data["upper"].tolist())
         results["E_norm"].extend(data["eps"].tolist())
         results["S_cond"].extend(data["cond_S"].tolist())
         results["rad"].extend(data["rho"].tolist())
 
-        loader = DataLoader(
-            TensorDataset(data["features"], data["targets"]),
-            batch_size=64,
-            shuffle=False,
-        )
-        with torch.no_grad():
-            for batch_features, batch_dists in loader:
-                logits = model(d_model, batch_features.to(device))
-                loss = emd_loss(logits, batch_dists.to(device), reduction="none")
-                results["pred_class"].extend(
-                    torch.argmax(logits, dim=-1).cpu().tolist()
-                )
-                results["emd_loss"].extend(loss.cpu().tolist())
+        X = power_storage(data["inputs"], device)
+        logits = predict_logits(model, d_model, X, device)
+        loss = emd_loss(logits, data["targets"], reduction="none")
+        results["pred_class"].extend(torch.argmax(logits, dim=-1).tolist())
+        results["emd_loss"].extend(loss.tolist())
 
     return results
 

@@ -25,8 +25,10 @@ from jordan_transformer.jordan import (
     generate_matrix,
     interval_target,
     label_bounds,
+    lower_label,
     load_model,
-    per_power_features,
+    network_input,
+    power_features,
 )
 
 D = 15
@@ -49,12 +51,13 @@ for eps in EPSILONS:
         A, _, _, S, N, J = generate_matrix(D, MAX_BLOCK_SIZE, eps)
         bounds = label_bounds(S, N, J, MAX_BLOCK_SIZE, D)
     Xs.append(A)
-    targets.append(interval_target(*bounds, D).numpy())
+    L, U = lower_label(A, bounds[0]), bounds[1]
+    targets.append(interval_target(L, U, D).numpy())
 
-# (B, D, D*D): flattened powers T^1, ..., T^D, as expected by the model
-features = torch.tensor(
-    np.array([per_power_features(X).reshape(D, D * D) for X in Xs]),
-    dtype=torch.float32,
+# (B, D, D*D): flattened powers X^1, ..., X^D of the base matrices, as
+# expected by the model
+features = power_features(
+    torch.as_tensor(np.array([network_input(X) for X in Xs]), dtype=torch.float64)
 )
 
 with torch.no_grad():

@@ -31,9 +31,9 @@ from jordan_transformer.jordan import (
     PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
     RESULTS_DIR,
-    doubling_error,
     load_model,
-    per_power_features,
+    network_input,
+    power_features,
 )
 
 NUM_SAMPLES = 10_000
@@ -51,17 +51,10 @@ def swap_blocks(M, i, j):
 
 
 def classify(model, A):
-    """
-    Predicted class (argmax of q_hat) of A, or NaN if A fails the doubling
-    test.
-    """
+    """Predicted class (argmax of q_hat) of A."""
     d = A.shape[0]
-    powers = per_power_features(A)
-    # TODO(A5): threshold differs from DOUBLING_TOL = 1e-12 used elsewhere;
-    # to be reworked together with this experiment.
-    if not doubling_error(powers) <= 1e-9:
-        return np.nan
-    features = torch.tensor(powers.reshape(1, d, d * d), dtype=torch.float32)
+    X = torch.as_tensor(network_input(A), dtype=torch.float64).unsqueeze(0)
+    features = power_features(X)
     with torch.no_grad():
         return torch.argmax(model(d, features)).item()
 

@@ -27,26 +27,32 @@ from jordan_transformer.jordan import (
 
 MATRICES_PER_CLASS = 2000
 
-device = get_device()
-torch.manual_seed(0)
-np.random.seed(0)
-random.seed(0)
 
-model = JordanNet(encode_dim=32)
-for d in PHASE1_DIMENSIONS:
-    model.add_dimension(d)
+def main():
+    device = get_device()
+    torch.manual_seed(0)
+    np.random.seed(0)
+    random.seed(0)
 
-datasets = {d: generate_dataset(d, MATRICES_PER_CLASS) for d in PHASE1_DIMENSIONS}
+    model = JordanNet(encode_dim=32)
+    for d in PHASE1_DIMENSIONS:
+        model.add_dimension(d)
 
-train_jordan_net(
-    model,
-    datasets,
-    checkpoint_path=BASE_CHECKPOINT,
-    device=device,
-    num_epochs=40,
-    batch_size=64,
-    lr=5e-4,
-    patience=8,
-    train_transformer=True,
-    history_path=os.path.join(RESULTS_DIR, "history_phase1.csv"),
-)
+    datasets = {d: generate_dataset(d, MATRICES_PER_CLASS) for d in PHASE1_DIMENSIONS}
+
+    train_jordan_net(
+        model,
+        datasets,
+        checkpoint_path=BASE_CHECKPOINT,
+        device=device,
+        num_epochs=40,
+        batch_size=64,
+        lr=5e-4,
+        patience=8,
+        train_transformer=True,
+        history_path=os.path.join(RESULTS_DIR, "history_phase1.csv"),
+    )
+
+
+if __name__ == "__main__":
+    main()
