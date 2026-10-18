@@ -51,6 +51,10 @@ EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
 NETWORK_INPUT = os.environ.get("JORDAN_INPUT", "schur")
 POWERS_PRECISION = os.environ.get("JORDAN_POWERS", "single")
 
+# Processes for the certified lower labels in ``generate_dataset``
+# (JORDAN_WORKERS; default: all CPUs but two).
+WORKERS = int(os.environ.get("JORDAN_WORKERS", max(1, (os.cpu_count() or 2) - 2)))
+
 # Rounding model of the label bounds (plan 2026-10-12_certified_interval_targets, §4)
 UNIT_ROUNDOFF = np.finfo(np.float64).eps / 2  # u = 2^-53
 ROUNDING_SAFETY = 10  # safety factor on the first-order rounding bounds
@@ -380,23 +384,55 @@ def interval_target(L, U, D):
     return out
 
 
+def lower_label(A, m_gen):
+    """
+    Lower label L = max(m_gen, L_A) of one matrix (the rule of
+    ``generate_dataset``), with L_A from the certified search on A
+    (``certify.lower_bound``, label margin). Returns int.
+    """
+    from jordan_transformer.certify import LABEL_MARGIN, lower_bound
+
+    return max(int(m_gen), lower_bound(A, margin=LABEL_MARGIN).L)
+
+
+def _map(fn, tasks, workers):
+    """map(fn, tasks), in ``workers`` processes if workers > 1. Scripts that
+    call it must be guarded by ``if __name__ == "__main__"`` (Windows starts
+    workers by re-importing the main module)."""
+    if workers <= 1:
+        return [fn(t) for t in tasks]
+    from multiprocessing import Pool
+
+    with Pool(workers) as pool:
+        return pool.map(fn, tasks, chunksize=4)
+
+
 def generate_dataset(
     d,
     matrices_per_class,
     eps_range=(1e-16, 0.1),
     no_eps_rate=0.1,
     pad_to=None,
+    search_all=False,
+    workers=None,
 ):
     """
     Generate ``matrices_per_class`` matrices of the form (10) for every
-    largest block size m = 1, ..., d.
+    generator block size m = 1, ..., d, with their certified labels
+    (plan 2026-10-17_certified_algorithm_and_hybrid, §5.1).
 
     Each matrix:
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
       2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
-      3. certified bounds L = m <= m_* <= U (``label_bounds``); matrices
+      3. generator bounds m_gen <= m_* <= U (``label_bounds``); matrices
          whose witness check fails (possible only for eps within rounding
-         of EPS_MAX) are rejected and resampled.
+         of EPS_MAX) are rejected and resampled;
+      4. lower label L = max(m_gen, L_A), where L_A is the largest block for
+         which the certified algorithm (``certify.lower_bound``) finds a
+         certificate from A alone. The search runs only where m_gen < U
+         (elsewhere the answer is known), or on every matrix if
+         ``search_all`` (needed to measure the search, ``evaluate_hybrid``).
+    This is the only way labels are made: L = m_gen alone is not used.
     No rescaling by rho is applied, hence rho(A) <= ||J|| + eps <= 1 + eps.
     The model input is not precomputed: only the base matrix X
     (``network_input``) is stored; its powers are computed per batch
@@ -409,24 +445,38 @@ def generate_dataset(
         eps_range: range of the noise magnitude; eps_range[1] <= EPS_MAX is
             required for the witness of the lower bound.
         pad_to: dimension d_1 >= d seen by the model, or None (= d).
+        search_all: search every matrix, not only those with m_gen < U.
+        workers: processes for the searches (default ``WORKERS``).
 
     Returns:
         dict with (N = d * matrices_per_class, D = pad_to or d)
-          "labels":   torch.long (N,), class index m - 1 = L - 1 of the
-                      generator label (= certified lower bound),
-          "upper":    torch.long (N,), class index U - 1 of the certified
-                      upper bound,
+          "labels":   torch.long (N,), class index L - 1 of the lower label
+                      L = max(m_gen, L_A),
+          "upper":    torch.long (N,), class index U - 1 of the upper label,
           "A":        np.ndarray (N, D, D), float64, the matrices,
           "inputs":   np.ndarray (N, D, D), float64, ``network_input(A)``,
           "targets":  torch.float32 (N, D), interval targets on [L, U],
+          "m_gen":    np.ndarray (N,), generator block,
+          "L_A", "U_A": np.ndarray (N,), bounds from A alone (L_A = m_gen
+                      where not searched),
+          "mu_best":  np.ndarray (N, D), block sizes of the best certificate
+                      found (zero-padded; zeros where not searched),
+          "n_tries", "tries_to_final", "seconds", "searched": search
+                      statistics (np.ndarray (N,)),
           "eps":      np.ndarray (N,), perturbation magnitude ||eps E||_2,
           "rho":      np.ndarray (N,), spectral radius rho(A),
           "cond_S":   np.ndarray (N,), kappa_2(S).
+
+    Raises:
+        RuntimeError if L_A > U (a certificate contradicts the exclusion test).
     """
+    from jordan_transformer.certify import search_record
+
     if eps_range[1] > EPS_MAX:
         raise ValueError(f"eps_range[1] = {eps_range[1]} exceeds EPS_MAX = {EPS_MAX}.")
     D = d if pad_to is None else pad_to
-    labels, uppers, matrices, targets, epss, rhos, conds = [], [], [], [], [], [], []
+    workers = WORKERS if workers is None else workers
+    m_gen, uppers, matrices, epss, rhos, conds = [], [], [], [], [], []
 
     for max_block_size in range(1, d + 1):
         print(
@@ -443,10 +493,6 @@ def generate_dataset(
             # writing J / rho = D J D^{-1}, D = diag(rho^i), the constraint
             # kappa(S) <= 200 d of Eq. (1) would only hold up to a factor
             # rho^(d-1). Without it, rho(A) <= ||J|| + eps <= 1 + eps_max.
-            # if rho > 1:
-            #     A /= rho
-            #     eps /= rho
-            #     rho = 1.0
             if D > d:
                 M = np.zeros((D, D))
                 M[:d, :d] = A
@@ -455,11 +501,9 @@ def generate_dataset(
             bounds = label_bounds(S, N, J, max_block_size, D)
             if bounds is None:
                 continue
-            L, U = bounds
-            labels.append(L - 1)
-            uppers.append(U - 1)
+            m_gen.append(bounds[0])
+            uppers.append(bounds[1])
             matrices.append(A)
-            targets.append(interval_target(L, U, D))
             epss.append(eps)
             rhos.append(rho)
             conds.append(cond_S)
@@ -467,12 +511,34 @@ def generate_dataset(
         print("Done.")
 
     matrices = np.stack(matrices)
+    m_gen, uppers = np.array(m_gen), np.array(uppers)
+    search = np.ones(len(m_gen), dtype=bool) if search_all else m_gen < uppers
+    print(f"Certified lower labels: searching {search.sum()} of {len(m_gen)} matrices.")
+    records = _map(search_record, list(zip(matrices, m_gen, uppers, search)), workers)
+
+    L_A = np.array([r["L_A"] for r in records])
+    if np.any(L_A > uppers):
+        raise RuntimeError("Contradiction L_A > U: a certificate or a bound is wrong.")
+    lower = np.maximum(m_gen, L_A)
+    mu_best = np.zeros((len(records), D), dtype=int)
+    for i, r in enumerate(records):
+        mu_best[i, : len(r["mu"])] = r["mu"]
     return {
-        "labels": torch.tensor(labels, dtype=torch.long),
-        "upper": torch.tensor(uppers, dtype=torch.long),
+        "labels": torch.tensor(lower - 1, dtype=torch.long),
+        "upper": torch.tensor(uppers - 1, dtype=torch.long),
         "A": matrices,
         "inputs": np.stack([network_input(A) for A in matrices]),
-        "targets": torch.stack(targets),
+        "targets": torch.stack(
+            [interval_target(int(l), int(u), D) for l, u in zip(lower, uppers)]
+        ),
+        "m_gen": m_gen,
+        "L_A": L_A,
+        "U_A": np.array([r["U_A"] for r in records]),
+        "mu_best": mu_best,
+        "n_tries": np.array([r["n_tries"] for r in records]),
+        "tries_to_final": np.array([r["tries_to_final"] for r in records]),
+        "seconds": np.array([r["seconds"] for r in records]),
+        "searched": np.array([r["searched"] for r in records]),
         "eps": np.array(epss, dtype=float),
         "rho": np.array(rhos, dtype=float),
         "cond_S": np.array(conds, dtype=float),
@@ -829,6 +895,7 @@ def train_jordan_net(
 RESULT_COLUMNS = [
     "lower_class",
     "upper_class",
+    "gen_class",
     "pred_class",
     "emd_loss",
     "E_norm",
@@ -854,7 +921,8 @@ def evaluate(
 
     Returns:
         dict with lists keyed by ``RESULT_COLUMNS``: class indices L - 1 and
-        U - 1 of the certified bounds (L = generator label m), predicted
+        U - 1 of the labels (L = max(m_gen, L_A), see ``generate_dataset``),
+        the generator block m_gen - 1 ("gen_class"), predicted
         class indices (argmax of q_hat), per-sample EMD loss, eps, kappa(S)
         and rho(A).
     """
@@ -872,6 +940,7 @@ def evaluate(
             pad_to=pad_to,
         )
         results["lower_class"].extend(data["labels"].tolist())
+        results["gen_class"].extend((data["m_gen"] - 1).tolist())
         results["upper_class"].extend(data["upper"].tolist())
         results["E_norm"].extend(data["eps"].tolist())
         results["S_cond"].extend(data["cond_S"].tolist())

@@ -25,6 +25,7 @@ from jordan_transformer.jordan import (
     generate_matrix,
     interval_target,
     label_bounds,
+    lower_label,
     load_model,
     network_input,
     power_features,
@@ -50,7 +51,8 @@ for eps in EPSILONS:
         A, _, _, S, N, J = generate_matrix(D, MAX_BLOCK_SIZE, eps)
         bounds = label_bounds(S, N, J, MAX_BLOCK_SIZE, D)
     Xs.append(A)
-    targets.append(interval_target(*bounds, D).numpy())
+    L, U = lower_label(A, bounds[0]), bounds[1]
+    targets.append(interval_target(L, U, D).numpy())
 
 # (B, D, D*D): flattened powers X^1, ..., X^D of the base matrices, as
 # expected by the model

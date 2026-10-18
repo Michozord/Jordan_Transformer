@@ -1,20 +1,18 @@
 """
-Hint networks (plan ``plans/2026-10-17_certified_algorithm_and_hybrid.md``
+Hint network (plan ``plans/2026-10-17_certified_algorithm_and_hybrid.md``
 §8.2): the model of ``jordan.py`` trained on the certified labels of
-``make_certified_labels.py``, with one of the two lower labels
-    --labels gen:  L = m_gen                 (label set G),
-    --labels rep:  L = max(m_gen, L_A)       (label set R),
-and the generator's U as the upper label (uniform target on [L, U], EMD loss).
+``make_certified_labels.py``: lower label L = max(m_gen, L_A), upper label U
+(uniform target on [L, U], EMD loss). Training on m_gen alone gave much
+worse hints on noisy matrices (cluster run 537779) and is not supported.
 
 After training, the hint m_hat = argmax of the predicted distribution is
-computed for every test matrix and saved to
-``RESULTS_DIR/hint/{labels}/hints_d{d}.npy`` (used by ``evaluate_hybrid.py``),
-and a table of the hint quality is printed and written to
-``RESULTS_DIR/hint/{labels}/hint_quality.md``.
+computed for every test matrix and saved to ``RESULTS_DIR/hint/hints_d{d}.npy``
+(used by ``evaluate_hybrid.py``), and a table of the hint quality is printed
+and written to ``RESULTS_DIR/hint/hint_quality.md``.
 
 Run from the repository root (after make_certified_labels for the
 dimensions in --dims, default DIMENSIONS), e.g.
-    python -m jordan_transformer.train_hint --labels rep
+    python -m jordan_transformer.train_hint --dims 4 8
 """
 
 import argparse
@@ -47,15 +45,15 @@ EPS_BINS = [
 
 
 def load_split(split, d):
-    """Arrays saved by ``make_certified_labels`` for one split and d."""
-    return dict(np.load(os.path.join(RESULTS_DIR, "certified", f"{split}_d{d}.npz")))
-
-
-def lower_label(data, labels):
-    """L of the chosen label set: m_gen (gen) or max(m_gen, L_A) (rep)."""
-    if labels == "gen":
-        return data["m_gen"]
-    return np.maximum(data["m_gen"], data["L_A"])
+    """
+    Arrays saved by ``make_certified_labels`` for one split and d. Files
+    written before the lower label L was stored get L = max(m_gen, L_A),
+    the same rule as ``generate_dataset``.
+    """
+    data = dict(np.load(os.path.join(RESULTS_DIR, "certified", f"{split}_d{d}.npz")))
+    if "L" not in data:
+        data["L"] = np.maximum(data["m_gen"], data["L_A"])
+    return data
 
 
 def bin_mask(eps, lo, hi):
@@ -67,44 +65,45 @@ def bin_mask(eps, lo, hi):
 def hint_table(d, m_hat, test):
     """
     Markdown table of the hint quality on the test set, per noise bin.
-    Truth for "exact": L_rep = U (the repaired labels decide the sample).
+    "Decided" = the labels give the exact answer (L = U).
     """
-    L_rep = np.maximum(test["m_gen"], test["L_A"])
-    U = test["U"]
+    L, U = test["L"], test["U"]
     rows = [
-        f"| d = {d}, noise bin | matrices | decided (L_rep = U) | hint exact on decided "
-        "| hint < L_rep (too low) | hint in [L_rep, U] | hint > U (too high) |",
+        f"| d = {d}, noise bin | matrices | decided (L = U) | hint exact on decided "
+        "| hint < L (too low) | hint in [L, U] | hint > U (too high) |",
         "|---|---|---|---|---|---|---|",
     ]
     for name, lo, hi in EPS_BINS:
         s = bin_mask(test["eps"], lo, hi)
-        dec = s & (L_rep == U)
+        dec = s & (L == U)
         rows.append(
             f"| {name} | {s.sum()} | {np.mean(dec[s]):.3f} | "
             f"{np.mean(m_hat[dec] == U[dec]) if dec.any() else float('nan'):.3f} | "
-            f"{np.mean(m_hat[s] < L_rep[s]):.3f} | "
-            f"{np.mean((m_hat[s] >= L_rep[s]) & (m_hat[s] <= U[s])):.3f} | "
+            f"{np.mean(m_hat[s] < L[s]):.3f} | "
+            f"{np.mean((m_hat[s] >= L[s]) & (m_hat[s] <= U[s])):.3f} | "
             f"{np.mean(m_hat[s] > U[s]):.3f} |"
         )
     return "\n".join(rows)
 
 
-def main(labels, dims):
+def main(dims):
     device = get_device()
     np.random.seed(SEED)
     random.seed(SEED)
     torch.manual_seed(SEED)
-    out_dir = os.path.join(RESULTS_DIR, "hint", labels)
+    out_dir = os.path.join(RESULTS_DIR, "hint")
     os.makedirs(out_dir, exist_ok=True)
 
     datasets = {}
     for d in dims:
         train = load_split("train", d)
-        L = lower_label(train, labels)
         datasets[d] = {
             "inputs": np.stack([network_input(A) for A in train["A"]]),
             "targets": torch.stack(
-                [interval_target(int(l), int(u), d) for l, u in zip(L, train["U"])]
+                [
+                    interval_target(int(l), int(u), d)
+                    for l, u in zip(train["L"], train["U"])
+                ]
             ),
         }
 
@@ -132,15 +131,13 @@ def main(labels, dims):
         m_hat = predict_logits(model, d, X, device).argmax(dim=-1).numpy() + 1
         np.save(os.path.join(out_dir, f"hints_d{d}.npy"), m_hat)
         tables.append(hint_table(d, m_hat, test))
-    text = f"Hint quality, label set {labels!r}\n\n" + "\n\n".join(tables) + "\n"
+    text = "Hint quality\n\n" + "\n\n".join(tables) + "\n"
     with open(os.path.join(out_dir, "hint_quality.md"), "w") as f:
         f.write(text)
     print(text)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Train a hint network.")
-    parser.add_argument("--labels", choices=["gen", "rep"], required=True)
+    parser = argparse.ArgumentParser(description="Train the hint network.")
     parser.add_argument("--dims", type=int, nargs="+", default=DIMENSIONS)
-    args = parser.parse_args()
-    main(args.labels, args.dims)
+    main(parser.parse_args().dims)

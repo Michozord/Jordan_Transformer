@@ -67,8 +67,13 @@ Run them in this order:
 | Step | Command | Output |
 |------|---------|--------|
 | 1 | `make_certified_labels --d D --split train --per-class N` (and `--split test`) | `results/certified/{train,test}_d{D}.npz`: matrices, generator bounds, L_A, U_A, tries, time |
-| 2 | `train_hint --labels rep` and `--labels gen` (`--dims ...`) | `results/hint/{rep,gen}/`: hint network, hints for the test matrices, `hint_quality.md` |
+| 2 | `train_hint` (`--dims ...`) | `results/hint/`: hint network, hints for the test matrices, `hint_quality.md` |
 | 3 | `evaluate_hybrid --per-class N` (`--dims ...`) | `results/hybrid/tables.md`: search with and without a hint |
+
+Labels: `generate_dataset` always uses the lower label L = max(m_gen, L_A),
+where L_A comes from the certified search on the matrix (run in parallel,
+`JORDAN_WORKERS` processes). Scripts that generate data must therefore be
+started as modules with an `if __name__ == "__main__"` guard (Windows).
 
 `check_certify` runs the correctness checks of `certify.py` (about 20 s).
 The network input is set by the environment variables `JORDAN_INPUT`

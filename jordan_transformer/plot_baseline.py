@@ -115,9 +115,9 @@ naive_results = pd.DataFrame(naive_results)
 
 # ===== MODEL =====
 nn_results = pd.read_csv(os.path.join(RESULTS_DIR, f"results_{D}.csv"))
-# The (unchanged) baseline is compared with the generator label m, which is
-# the certified lower bound L; to be reworked together with the baseline (A2).
-nn_results = nn_results.rename(columns={"lower_class": "true_class"})
+# The (unchanged) baseline is compared with the generator label m
+# ("gen_class"); to be reworked together with the baseline (A2).
+nn_results = nn_results.rename(columns={"gen_class": "true_class"})
 
 nn_results = nn_results[nn_results["E_norm"] <= 0.1]
 naive_results = naive_results[naive_results["E_norm"] <= 0.1]

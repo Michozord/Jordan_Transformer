@@ -599,6 +599,52 @@ def lower_bound(A, U_A=None, hint=None, eps=EPS_MAX, K=None, margin=0.0):
     return search.result()
 
 
+def search_record(args):
+    """
+    Certified bounds of one generated matrix, as used for the labels
+    (``jordan.generate_dataset``). Top-level function so that it can run in
+    worker processes.
+
+    Parameters:
+        args: (A, m_gen, U, search): the matrix, the generator's block and
+            upper bound, and whether to run the search. Without the search
+            (used where m_gen = U, i.e. the answer is already known) L_A is
+            set to m_gen, which the generator's own certificate proves.
+
+    Returns:
+        dict with L_A, U_A, mu (block sizes of the best certificate, list),
+        n_tries, tries_to_final (tries until the first success at the final
+        L_A), seconds (U_A and the search), searched (bool).
+    """
+    A, m_gen, U, search = args
+    start = time.perf_counter()
+    U_A = upper_bound_from_A(A)
+    if not search:
+        return {
+            "L_A": int(m_gen),
+            "U_A": U_A,
+            "mu": [],
+            "n_tries": 0,
+            "tries_to_final": 0,
+            "seconds": time.perf_counter() - start,
+            "searched": False,
+        }
+    res = lower_bound(A, U_A=U_A, margin=LABEL_MARGIN)
+    to_final = next(
+        (i + 1 for i, t in enumerate(res.log) if t["success"] and t["mu"][0] == res.L),
+        len(res.log),
+    )
+    return {
+        "L_A": res.L,
+        "U_A": U_A,
+        "mu": res.mu or [],
+        "n_tries": len(res.log),
+        "tries_to_final": to_final,
+        "seconds": time.perf_counter() - start,
+        "searched": True,
+    }
+
+
 def _try_size(search, candidates, k, build=True):
     """Try the candidates whose largest block is k; if there is none and
     ``build``, one structure built from the closest candidate. Returns True on

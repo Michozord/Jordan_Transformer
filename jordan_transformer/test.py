@@ -26,12 +26,18 @@ from jordan_transformer.jordan import (
 
 MATRICES_PER_CLASS = 10_000
 
-device = get_device()
-np.random.seed(123)
-random.seed(123)
-torch.manual_seed(123)
 
-model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
-for d in PHASE1_DIMENSIONS:
-    results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS)
-    save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
+def main():
+    device = get_device()
+    np.random.seed(123)
+    random.seed(123)
+    torch.manual_seed(123)
+
+    model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
+    for d in PHASE1_DIMENSIONS:
+        results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS)
+        save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
+
+
+if __name__ == "__main__":
+    main()

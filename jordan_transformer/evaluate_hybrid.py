@@ -6,9 +6,9 @@ For a random subsample of the test matrices of ``make_certified_labels``
 (``--per-class`` per class), the search for L_A (``certify.lower_bound``) is
 run with
     none     no hint (the purely numerical algorithm),
-    net_rep  hint of the network trained on label set R (``train_hint``),
-    net_gen  hint of the network trained on label set G,
-    perfect  hint = the L_A found without a hint (best possible saving),
+    network  hint of the network of ``train_hint``,
+    perfect  hint = the lower label L = max(m_gen, L_A) of the test set
+             (defined also where the search finds no certificate),
     random   hint uniform in {1, ..., U_A} (reference).
 All runs use the same pool of worker processes, so their times are
 comparable. U_A is computed once per matrix and timed separately; the time of
@@ -65,9 +65,9 @@ def timed_search(args):
     return res.L, len(res.log), to_final, seconds
 
 
-def hint_seconds(labels, d, matrices, dims):
+def hint_seconds(d, matrices, dims):
     """Mean time of one network hint for a single matrix (CPU)."""
-    path = os.path.join(RESULTS_DIR, "hint", labels, "model.pth")
+    path = os.path.join(RESULTS_DIR, "hint", "model.pth")
     model = load_model(path, dims)
     torch.set_num_threads(1)
     start = time.perf_counter()
@@ -91,15 +91,12 @@ def run_dimension(d, per_class, pool, dims):
     U_A = np.array([u for u, _ in upper])
     t_upper = np.array([t for _, t in upper])
 
-    hints = {"none": [None] * len(idx)}
-    for labels in ("rep", "gen"):
-        path = os.path.join(RESULTS_DIR, "hint", labels, f"hints_d{d}.npy")
-        if os.path.exists(path):
-            hints[f"net_{labels}"] = list(np.load(path)[idx])
+    hints = {"none": [None] * len(idx), "perfect": list(test["L"][idx])}
+    path = os.path.join(RESULTS_DIR, "hint", f"hints_d{d}.npy")
+    if os.path.exists(path):
+        hints["network"] = list(np.load(path)[idx])
     runs, hint_time = {}, {}
-    for name in ["none", "net_rep", "net_gen", "perfect", "random"]:
-        if name == "perfect":
-            hints[name] = list(runs["none"][:, 0].astype(int))
+    for name in ["none", "network", "perfect", "random"]:
         if name == "random":
             hints[name] = [int(rng.integers(1, u + 1)) for u in U_A]
         if name not in hints:
@@ -108,9 +105,7 @@ def run_dimension(d, per_class, pool, dims):
         runs[name] = np.array(
             pool.map(timed_search, list(zip(A, U_A, hints[name])), chunksize=4)
         )
-        hint_time[name] = (
-            hint_seconds(name[4:], d, A[:200], dims) if name.startswith("net_") else 0.0
-        )
+        hint_time[name] = hint_seconds(d, A[:200], dims) if name == "network" else 0.0
     return idx, eps, U_A, t_upper, runs, hint_time
 
 
@@ -133,11 +128,11 @@ def tables(d, eps, U_A, t_upper, runs, hint_time):
             f"{np.mean(r[:, 0] < pure[:, 0]):.3f} | {np.mean(r[:, 0] > pure[:, 0]):.3f} | "
             f"{np.mean(r[:, 0] == U_A):.3f} |"
         )
-    if "net_rep" in runs:
-        r = runs["net_rep"]
+    if "network" in runs:
+        r = runs["network"]
         rows += [
             "",
-            f"**d = {d}, per noise bin: no hint vs hint of the network trained on label set R**",
+            f"**d = {d}, per noise bin: no hint vs network hint**",
             "",
             "| noise bin | matrices | time no hint [s] | time with hint [s] | speed-up "
             "| tries no hint | tries with hint | same L_A |",
@@ -148,7 +143,7 @@ def tables(d, eps, U_A, t_upper, runs, hint_time):
             if not s.any():
                 continue
             tp = (pure[s, 3] + t_upper[s]).sum()
-            th = (r[s, 3] + t_upper[s] + hint_time["net_rep"]).sum()
+            th = (r[s, 3] + t_upper[s] + hint_time["network"]).sum()
             rows.append(
                 f"| {label} | {s.sum()} | {tp / s.sum():.3f} | {th / s.sum():.3f} | {tp / th:.2f}x | "
                 f"{pure[s, 1].mean():.2f} | {r[s, 1].mean():.2f} | {np.mean(r[s, 0] == pure[s, 0]):.3f} |"

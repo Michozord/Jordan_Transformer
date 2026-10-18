@@ -30,14 +30,22 @@ MATRICES_PER_CLASS = 10_000
 # (d_2, d_1): dimension of A_0 and dimension seen by the model
 TESTED_DIMENSIONS = [(29, 33), (27, 28), (16, 19)]
 
-device = get_device()
-np.random.seed(123)
-random.seed(123)
-torch.manual_seed(123)
 
-model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device)
-for d2, d1 in TESTED_DIMENSIONS:
-    results = evaluate(
-        model, d2, device, matrices_per_class=MATRICES_PER_CLASS, pad_to=d1
+def main():
+    device = get_device()
+    np.random.seed(123)
+    random.seed(123)
+    torch.manual_seed(123)
+
+    model = load_model(
+        EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device
     )
-    save_results(results, os.path.join(RESULTS_DIR, f"results_oplus_{d2}_{d1}.csv"))
+    for d2, d1 in TESTED_DIMENSIONS:
+        results = evaluate(
+            model, d2, device, matrices_per_class=MATRICES_PER_CLASS, pad_to=d1
+        )
+        save_results(results, os.path.join(RESULTS_DIR, f"results_oplus_{d2}_{d1}.csv"))
+
+
+if __name__ == "__main__":
+    main()

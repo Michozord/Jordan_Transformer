@@ -33,35 +33,43 @@ from jordan_transformer.jordan import (
 MATRICES_PER_CLASS_TRAIN = 1200
 MATRICES_PER_CLASS_TEST = 10_000
 
-device = get_device()
 
-# ===== TRAINING =====
-np.random.seed(345)
-random.seed(345)
-torch.manual_seed(345)
+def main():
+    device = get_device()
 
-model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
-for d in PHASE2_DIMENSIONS:
-    model.add_dimension(d)
-    datasets = {d: generate_dataset(d, MATRICES_PER_CLASS_TRAIN)}
-    model = train_jordan_net(
-        model,
-        datasets,
-        checkpoint_path=EXTENDED_CHECKPOINT,
-        device=device,
-        num_epochs=40,
-        batch_size=64,
-        lr=4e-4,
-        patience=8,
-        train_transformer=False,
-        history_path=os.path.join(RESULTS_DIR, f"history_phase2_{d}.csv"),
+    # ===== TRAINING =====
+    np.random.seed(345)
+    random.seed(345)
+    torch.manual_seed(345)
+
+    model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
+    for d in PHASE2_DIMENSIONS:
+        model.add_dimension(d)
+        datasets = {d: generate_dataset(d, MATRICES_PER_CLASS_TRAIN)}
+        model = train_jordan_net(
+            model,
+            datasets,
+            checkpoint_path=EXTENDED_CHECKPOINT,
+            device=device,
+            num_epochs=40,
+            batch_size=64,
+            lr=4e-4,
+            patience=8,
+            train_transformer=False,
+            history_path=os.path.join(RESULTS_DIR, f"history_phase2_{d}.csv"),
+        )
+
+    # ===== TESTS =====
+    model = load_model(
+        EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device
     )
+    np.random.seed(123)
+    random.seed(123)
+    torch.manual_seed(123)
+    for d in PHASE2_DIMENSIONS:
+        results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS_TEST)
+        save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
 
-# ===== TESTS =====
-model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device)
-np.random.seed(123)
-random.seed(123)
-torch.manual_seed(123)
-for d in PHASE2_DIMENSIONS:
-    results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS_TEST)
-    save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
+
+if __name__ == "__main__":
+    main()
