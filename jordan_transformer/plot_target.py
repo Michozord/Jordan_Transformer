@@ -1,6 +1,6 @@
 """
 Fig. 2: predicted distributions q_hat vs. interval targets q on the certified
-interval [L, U] (plan 2026-10-12_certified_interval_targets, §5) for d = 15,
+interval [L, U] = [m_gen, U] (plan 2026-10-12_certified_interval_targets, §5) for d = 15,
 generator label m = 6 and several eps.
 
 Loads ``EXTENDED_CHECKPOINT`` and saves ``FIGURES_DIR/j8_target_eample.pdf``.
@@ -20,12 +20,9 @@ from plt_dict import matplotlib_update
 from jordan_transformer.jordan import (
     EXTENDED_CHECKPOINT,
     FIGURES_DIR,
-    PHASE1_DIMENSIONS,
-    PHASE2_DIMENSIONS,
     generate_matrix,
     interval_target,
     label_bounds,
-    lower_label,
     load_model,
     network_input,
     power_features,
@@ -40,7 +37,7 @@ torch.manual_seed(0)
 np.random.seed(0)
 random.seed(0)
 
-model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
+model = load_model(EXTENDED_CHECKPOINT)
 
 Xs, targets = [], []
 for eps in EPSILONS:
@@ -51,8 +48,7 @@ for eps in EPSILONS:
         A, _, _, S, N, J = generate_matrix(D, MAX_BLOCK_SIZE, eps)
         bounds = label_bounds(S, N, J, MAX_BLOCK_SIZE, D)
     Xs.append(A)
-    L, U = lower_label(A, bounds[0]), bounds[1]
-    targets.append(interval_target(L, U, D).numpy())
+    targets.append(interval_target(*bounds, D).numpy())
 
 # (B, D, D*D): flattened powers X^1, ..., X^D of the base matrices, as
 # expected by the model

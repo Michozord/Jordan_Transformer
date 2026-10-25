@@ -35,6 +35,7 @@ from jordan_transformer.jordan import (
     NETWORK_INPUT,
     POWERS_PRECISION,
     RESULTS_DIR,
+    TEST_NOISE,
     JordanNet,
     evaluate,
     generate_dataset,
@@ -98,7 +99,8 @@ def run(seed, device):
     for d in DIMENSIONS:
         np.random.seed(123 + d)
         random.seed(123 + d)
-        results = evaluate(model, d, device, matrices_per_class=TEST_MATRICES_PER_CLASS)
+        data = generate_dataset(d, TEST_MATRICES_PER_CLASS, *TEST_NOISE)
+        results = evaluate(model, data, device)
         save_results(results, os.path.join(out, f"results_{d}.csv"))
 
 

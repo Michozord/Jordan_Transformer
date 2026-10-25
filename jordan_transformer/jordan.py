@@ -34,11 +34,23 @@ BASE_CHECKPOINT = os.path.join(CHECKPOINT_DIR, "model_jordan.pth")
 # Phase 2: additional Encoders and Heads trained with a frozen Transformer.
 EXTENDED_CHECKPOINT = os.path.join(CHECKPOINT_DIR, "model_jordan_modified.pth")
 
+# Data sets written by ``make_data.py`` (plan 2026-10-24_baselines_and_final_
+# experiments, §5.1). JORDAN_DATA_DIR points them e.g. to /shared/results.
+DATA_DIR = os.environ.get("JORDAN_DATA_DIR", os.path.join("jordan_transformer", "data"))
+
 PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28]
-PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7]
+# 50 and 64: scalability beyond the paper's dimensions (plan 2026-10-24, §4).
+PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7, 50, 64]
+# Padded test sets A_0 (+) 0, Eq. (14): (d_2, d_1) = (dim of A_0, dim seen by the model)
+OPLUS_DIMENSIONS = [(16, 19), (27, 28), (29, 33)]
 
 KAPPA_FACTOR = 200  # kappa_max = 200 d, constraint on kappa(S) in Eq. (1)
 EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
+
+# Noise laws of ``sample_eps``: (eps_range, no_eps_rate). Training (Sec. 3.3)
+# and test (Sec. 4.1) sets differ only in eps_min.
+TRAIN_NOISE = ((1e-16, EPS_MAX), 0.1)
+TEST_NOISE = ((1e-8, EPS_MAX), 0.1)
 
 # Network input (plan 2026-10-17_certified_algorithm_and_hybrid, §7-§8.3):
 # JORDAN_INPUT = "schur": powers of the real Schur form T of A (default);
@@ -51,8 +63,8 @@ EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
 NETWORK_INPUT = os.environ.get("JORDAN_INPUT", "schur")
 POWERS_PRECISION = os.environ.get("JORDAN_POWERS", "single")
 
-# Processes for the certified lower labels in ``generate_dataset``
-# (JORDAN_WORKERS; default: all CPUs but two).
+# Processes for the data generation (``make_data.py``) and the baselines
+# (``baselines.py``) (JORDAN_WORKERS; default: all CPUs but two).
 WORKERS = int(os.environ.get("JORDAN_WORKERS", max(1, (os.cpu_count() or 2) - 2)))
 
 # Rounding model of the label bounds (plan 2026-10-12_certified_interval_targets, §4)
@@ -384,17 +396,6 @@ def interval_target(L, U, D):
     return out
 
 
-def lower_label(A, m_gen):
-    """
-    Lower label L = max(m_gen, L_A) of one matrix (the rule of
-    ``generate_dataset``), with L_A from the certified search on A
-    (``certify.lower_bound``, label margin). Returns int.
-    """
-    from jordan_transformer.certify import LABEL_MARGIN, lower_bound
-
-    return max(int(m_gen), lower_bound(A, margin=LABEL_MARGIN).L)
-
-
 def _map(fn, tasks, workers):
     """map(fn, tasks), in ``workers`` processes if workers > 1. Scripts that
     call it must be guarded by ``if __name__ == "__main__"`` (Windows starts
@@ -407,36 +408,28 @@ def _map(fn, tasks, workers):
         return pool.map(fn, tasks, chunksize=4)
 
 
-def generate_dataset(
+def generate_matrices(
     d,
     matrices_per_class,
-    eps_range=(1e-16, 0.1),
-    no_eps_rate=0.1,
+    eps_range=TRAIN_NOISE[0],
+    no_eps_rate=TRAIN_NOISE[1],
     pad_to=None,
-    search_all=False,
-    workers=None,
+    verbose=True,
 ):
     """
     Generate ``matrices_per_class`` matrices of the form (10) for every
-    generator block size m = 1, ..., d, with their certified labels
-    (plan 2026-10-17_certified_algorithm_and_hybrid, §5.1).
+    generator block size m = 1, ..., d, with their labels
+    (plan 2026-10-24_baselines_and_final_experiments, §3.1).
 
     Each matrix:
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
       2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
-      3. generator bounds m_gen <= m_* <= U (``label_bounds``); matrices
-         whose witness check fails (possible only for eps within rounding
-         of EPS_MAX) are rejected and resampled;
-      4. lower label L = max(m_gen, L_A), where L_A is the largest block for
-         which the certified algorithm (``certify.lower_bound``) finds a
-         certificate from A alone. The search runs only where m_gen < U
-         (elsewhere the answer is known), or on every matrix if
-         ``search_all`` (needed to measure the search, ``evaluate_hybrid``).
-    This is the only way labels are made: L = m_gen alone is not used.
+      3. labels L = m_gen <= m_* <= U (``label_bounds``); matrices whose
+         witness check fails (possible only for eps within rounding of
+         EPS_MAX) are rejected and resampled.
     No rescaling by rho is applied, hence rho(A) <= ||J|| + eps <= 1 + eps.
-    The model input is not precomputed: only the base matrix X
-    (``network_input``) is stored; its powers are computed per batch
-    (``power_features``).
+    Uses the global states of ``np.random`` and ``random``; all computations
+    are float64 NumPy on the CPU.
 
     A fixed eps is obtained with ``eps_range=(eps, eps)``, ``no_eps_rate=0``.
 
@@ -445,45 +438,29 @@ def generate_dataset(
         eps_range: range of the noise magnitude; eps_range[1] <= EPS_MAX is
             required for the witness of the lower bound.
         pad_to: dimension d_1 >= d seen by the model, or None (= d).
-        search_all: search every matrix, not only those with m_gen < U.
-        workers: processes for the searches (default ``WORKERS``).
 
     Returns:
-        dict with (N = d * matrices_per_class, D = pad_to or d)
-          "labels":   torch.long (N,), class index L - 1 of the lower label
-                      L = max(m_gen, L_A),
-          "upper":    torch.long (N,), class index U - 1 of the upper label,
-          "A":        np.ndarray (N, D, D), float64, the matrices,
-          "inputs":   np.ndarray (N, D, D), float64, ``network_input(A)``,
-          "targets":  torch.float32 (N, D), interval targets on [L, U],
-          "m_gen":    np.ndarray (N,), generator block,
-          "L_A", "U_A": np.ndarray (N,), bounds from A alone (L_A = m_gen
-                      where not searched),
-          "mu_best":  np.ndarray (N, D), block sizes of the best certificate
-                      found (zero-padded; zeros where not searched),
-          "n_tries", "tries_to_final", "seconds", "searched": search
-                      statistics (np.ndarray (N,)),
-          "eps":      np.ndarray (N,), perturbation magnitude ||eps E||_2,
-          "rho":      np.ndarray (N,), spectral radius rho(A),
-          "cond_S":   np.ndarray (N,), kappa_2(S).
-
-    Raises:
-        RuntimeError if L_A > U (a certificate contradicts the exclusion test).
+        dict of np.ndarray (N = d * matrices_per_class, D = pad_to or d),
+        rows ordered by class m:
+          "A":      (N, D, D), float64, the matrices,
+          "m_gen":  (N,), generator block = lower label L,
+          "U":      (N,), certified upper label,
+          "eps":    (N,), perturbation magnitude ||eps E||_2,
+          "rho":    (N,), spectral radius rho(A),
+          "cond_S": (N,), kappa_2(S).
     """
-    from jordan_transformer.certify import search_record
-
     if eps_range[1] > EPS_MAX:
         raise ValueError(f"eps_range[1] = {eps_range[1]} exceeds EPS_MAX = {EPS_MAX}.")
     D = d if pad_to is None else pad_to
-    workers = WORKERS if workers is None else workers
     m_gen, uppers, matrices, epss, rhos, conds = [], [], [], [], [], []
 
     for max_block_size in range(1, d + 1):
-        print(
-            f"Generating class with d={d}, max_block_size={max_block_size}...",
-            end="",
-            flush=True,
-        )
+        if verbose:
+            print(
+                f"Generating class with d={d}, max_block_size={max_block_size}...",
+                end="",
+                flush=True,
+            )
         accepted = 0
         while accepted < matrices_per_class:
             eps = sample_eps(eps_range, no_eps_rate)
@@ -508,41 +485,84 @@ def generate_dataset(
             rhos.append(rho)
             conds.append(cond_S)
             accepted += 1
-        print("Done.")
+        if verbose:
+            print("Done.")
 
-    matrices = np.stack(matrices)
-    m_gen, uppers = np.array(m_gen), np.array(uppers)
-    search = np.ones(len(m_gen), dtype=bool) if search_all else m_gen < uppers
-    print(f"Certified lower labels: searching {search.sum()} of {len(m_gen)} matrices.")
-    records = _map(search_record, list(zip(matrices, m_gen, uppers, search)), workers)
-
-    L_A = np.array([r["L_A"] for r in records])
-    if np.any(L_A > uppers):
-        raise RuntimeError("Contradiction L_A > U: a certificate or a bound is wrong.")
-    lower = np.maximum(m_gen, L_A)
-    mu_best = np.zeros((len(records), D), dtype=int)
-    for i, r in enumerate(records):
-        mu_best[i, : len(r["mu"])] = r["mu"]
     return {
-        "labels": torch.tensor(lower - 1, dtype=torch.long),
-        "upper": torch.tensor(uppers - 1, dtype=torch.long),
-        "A": matrices,
-        "inputs": np.stack([network_input(A) for A in matrices]),
-        "targets": torch.stack(
-            [interval_target(int(l), int(u), D) for l, u in zip(lower, uppers)]
-        ),
-        "m_gen": m_gen,
-        "L_A": L_A,
-        "U_A": np.array([r["U_A"] for r in records]),
-        "mu_best": mu_best,
-        "n_tries": np.array([r["n_tries"] for r in records]),
-        "tries_to_final": np.array([r["tries_to_final"] for r in records]),
-        "seconds": np.array([r["seconds"] for r in records]),
-        "searched": np.array([r["searched"] for r in records]),
+        "A": np.stack(matrices),
+        "m_gen": np.array(m_gen),
+        "U": np.array(uppers),
         "eps": np.array(epss, dtype=float),
         "rho": np.array(rhos, dtype=float),
         "cond_S": np.array(conds, dtype=float),
     }
+
+
+def prepare_dataset(raw):
+    """
+    Add the model's view to the output of ``generate_matrices`` (or a file
+    loaded by ``load_dataset``): labels, the base matrices of the network
+    input and the interval targets on [m_gen, U] (plan
+    2026-10-24_baselines_and_final_experiments, §3.1).
+
+    The model input is not precomputed: only the base matrix X
+    (``network_input``) is stored; its powers are computed per batch
+    (``power_features``).
+
+    Returns:
+        the dict ``raw`` (np.ndarray values) extended by
+          "labels":  torch.long (N,), class index L - 1 = m_gen - 1,
+          "upper":   torch.long (N,), class index U - 1,
+          "inputs":  np.ndarray (N, D, D), float64, ``network_input(A)``,
+          "targets": torch.float32 (N, D), interval targets on [L, U].
+    """
+    data = dict(raw)
+    D = data["A"].shape[-1]
+    data["labels"] = torch.tensor(data["m_gen"] - 1, dtype=torch.long)
+    data["upper"] = torch.tensor(data["U"] - 1, dtype=torch.long)
+    data["inputs"] = np.stack([network_input(A) for A in data["A"]])
+    data["targets"] = torch.stack(
+        [interval_target(int(l), int(u), D) for l, u in zip(data["m_gen"], data["U"])]
+    )
+    return data
+
+
+def generate_dataset(
+    d,
+    matrices_per_class,
+    eps_range=TRAIN_NOISE[0],
+    no_eps_rate=TRAIN_NOISE[1],
+    pad_to=None,
+):
+    """``prepare_dataset(generate_matrices(...))``: a data set generated in
+    memory, with the same keys as ``load_dataset``."""
+    return prepare_dataset(
+        generate_matrices(d, matrices_per_class, eps_range, no_eps_rate, pad_to)
+    )
+
+
+def data_path(kind, d, seed=None, pad_to=None):
+    """
+    File of a data set written by ``make_data.py`` (plan
+    2026-10-24_baselines_and_final_experiments, §5.1):
+    ``DATA_DIR/{kind}[_s{seed}]_d{d}[_pad{pad_to}].npz``, kind in
+    {"train", "val", "test"}; training sets depend on the seed.
+    """
+    name = kind
+    if seed is not None:
+        name += f"_s{seed}"
+    name += f"_d{d}"
+    if pad_to is not None and pad_to != d:
+        name += f"_pad{pad_to}"
+    return os.path.join(DATA_DIR, name + ".npz")
+
+
+def load_dataset(path):
+    """Load a set written by ``make_data.py`` and add the model's view
+    (``prepare_dataset``)."""
+    with np.load(path) as f:
+        raw = {key: f[key] for key in f.files}
+    return prepare_dataset(raw)
 
 
 # ----------------------------------------------------------------------------
@@ -706,13 +726,19 @@ def save_checkpoint(model, path):
     torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, path)
 
 
-def load_model(path, dimensions, device="cpu"):
+def load_model(path, dimensions=None, device="cpu"):
     """Build a JordanNet supporting ``dimensions``, load the state dict from
-    ``path`` and move it to ``device`` in eval mode."""
+    ``path`` and move it to ``device`` in eval mode. If ``dimensions`` is
+    None, they are read from the encoder keys of the checkpoint."""
+    state = load_checkpoint(path)
+    if dimensions is None:
+        dimensions = sorted(
+            {int(key.split(".")[1]) for key in state if key.startswith("encoders.")}
+        )
     model = JordanNet(encode_dim=32)
     for d in dimensions:
         model.add_dimension(d)
-    model.load_state_dict(load_checkpoint(path))
+    model.load_state_dict(state)
     model.to(device)
     model.eval()
     return model
@@ -895,7 +921,6 @@ def train_jordan_net(
 RESULT_COLUMNS = [
     "lower_class",
     "upper_class",
-    "gen_class",
     "pred_class",
     "emd_loss",
     "E_norm",
@@ -904,54 +929,38 @@ RESULT_COLUMNS = [
 ]
 
 
-def evaluate(
-    model,
-    d,
-    device,
-    matrices_per_class=10_000,
-    pad_to=None,
-    eps_range=(1e-8, 0.1),
-    no_eps_rate=0.1,
-    chunk_size=1000,
-):
+def evaluate(model, data, device, chunk_size=20_000):
     """
-    Evaluate ``model`` on freshly generated matrices of dimension d, optionally
-    padded to ``pad_to`` (Eq. (14)). Data are generated in chunks of
-    ``chunk_size`` matrices per class to bound memory.
+    Evaluate ``model`` on a data set (``load_dataset`` / ``generate_dataset``)
+    whose matrices have the model dimension D = data["inputs"].shape[-1]
+    (padded sets included). The base matrices are moved to the device in
+    chunks of ``chunk_size`` rows to bound memory.
 
     Returns:
-        dict with lists keyed by ``RESULT_COLUMNS``: class indices L - 1 and
-        U - 1 of the labels (L = max(m_gen, L_A), see ``generate_dataset``),
-        the generator block m_gen - 1 ("gen_class"), predicted
-        class indices (argmax of q_hat), per-sample EMD loss, eps, kappa(S)
-        and rho(A).
+        dict with lists keyed by ``RESULT_COLUMNS``, in the row order of
+        ``data``: class indices L - 1 = m_gen - 1 and U - 1 of the labels,
+        predicted class indices (argmax of q_hat), per-sample EMD loss, eps,
+        kappa(S) and rho(A).
     """
     model.eval()
-    d_model = d if pad_to is None else pad_to
-    results = {key: [] for key in RESULT_COLUMNS}
-
-    for start in range(0, matrices_per_class, chunk_size):
-        print(f"Testing: {d=}, {start=}")
-        data = generate_dataset(
-            d,
-            min(chunk_size, matrices_per_class - start),
-            eps_range=eps_range,
-            no_eps_rate=no_eps_rate,
-            pad_to=pad_to,
+    D = data["inputs"].shape[-1]
+    results = {
+        "lower_class": data["labels"].tolist(),
+        "upper_class": data["upper"].tolist(),
+        "pred_class": [],
+        "emd_loss": [],
+        "E_norm": data["eps"].tolist(),
+        "S_cond": data["cond_S"].tolist(),
+        "rad": data["rho"].tolist(),
+    }
+    for start in range(0, len(data["inputs"]), chunk_size):
+        X = power_storage(data["inputs"][start : start + chunk_size], device)
+        logits = predict_logits(model, D, X, device)
+        loss = emd_loss(
+            logits, data["targets"][start : start + chunk_size], reduction="none"
         )
-        results["lower_class"].extend(data["labels"].tolist())
-        results["gen_class"].extend((data["m_gen"] - 1).tolist())
-        results["upper_class"].extend(data["upper"].tolist())
-        results["E_norm"].extend(data["eps"].tolist())
-        results["S_cond"].extend(data["cond_S"].tolist())
-        results["rad"].extend(data["rho"].tolist())
-
-        X = power_storage(data["inputs"], device)
-        logits = predict_logits(model, d_model, X, device)
-        loss = emd_loss(logits, data["targets"], reduction="none")
         results["pred_class"].extend(torch.argmax(logits, dim=-1).tolist())
         results["emd_loss"].extend(loss.tolist())
-
     return results
 
 

@@ -28,8 +28,6 @@ import torch
 
 from jordan_transformer.jordan import (
     EXTENDED_CHECKPOINT,
-    PHASE1_DIMENSIONS,
-    PHASE2_DIMENSIONS,
     RESULTS_DIR,
     load_model,
     network_input,
@@ -145,7 +143,7 @@ np.random.seed(1234)
 torch.manual_seed(1234)
 random.seed(1234)
 
-model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
+model = load_model(EXTENDED_CHECKPOINT)
 
 # results[i, j] = (predicted class, rho) of matrix type j in draw i
 results = np.array(

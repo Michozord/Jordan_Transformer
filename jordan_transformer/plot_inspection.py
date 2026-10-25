@@ -26,8 +26,6 @@ from plt_dict import matplotlib_update
 from jordan_transformer.jordan import (
     EXTENDED_CHECKPOINT,
     FIGURES_DIR,
-    PHASE1_DIMENSIONS,
-    PHASE2_DIMENSIONS,
     generate_dataset,
     load_model,
     power_features,
@@ -58,7 +56,7 @@ def main():
     np.random.seed(123)
     random.seed(123)
 
-    model = load_model(EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS)
+    model = load_model(EXTENDED_CHECKPOINT)
 
     plot_data = {}
     for eps in EPSILONS:

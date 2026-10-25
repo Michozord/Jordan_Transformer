@@ -1,14 +1,19 @@
 """
 Phase 1 training (Sec. 3.3): Encoders E_d, Heads C_d and the Transformer are
-trained together on dimensions ``PHASE1_DIMENSIONS``.
+trained together on the dimensions ``--dims`` (default ``PHASE1_DIMENSIONS``).
+
+Reads the training sets ``train_s{seed}_d{d}.npz`` of ``make_data.py``
+(plan 2026-10-24_baselines_and_final_experiments, §5.1); the torch seed
+(initialisation, train/validation split, batch order) is ``--seed``.
 
 Saves the best checkpoint to ``BASE_CHECKPOINT`` and the loss history to
-``RESULTS_DIR/history_phase1.csv``.
+``RESULTS_DIR/history_phase1.csv`` (set JORDAN_OUTPUT_DIR per seed).
 
 Run from the repository root:
-    python -m jordan_transformer.train_from_scratch
+    python -m jordan_transformer.train_from_scratch --seed 0
 """
 
+import argparse
 import os
 import random
 
@@ -21,31 +26,36 @@ from jordan_transformer.jordan import (
     PHASE1_DIMENSIONS,
     RESULTS_DIR,
     JordanNet,
-    generate_dataset,
+    data_path,
+    load_dataset,
     train_jordan_net,
 )
 
-MATRICES_PER_CLASS = 2000
-
 
 def main():
+    parser = argparse.ArgumentParser(description="Phase 1 training.")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--dims", type=int, nargs="+", default=PHASE1_DIMENSIONS)
+    parser.add_argument("--epochs", type=int, default=40)
+    args = parser.parse_args()
+
     device = get_device()
-    torch.manual_seed(0)
-    np.random.seed(0)
-    random.seed(0)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    random.seed(args.seed)
 
     model = JordanNet(encode_dim=32)
-    for d in PHASE1_DIMENSIONS:
+    for d in args.dims:
         model.add_dimension(d)
 
-    datasets = {d: generate_dataset(d, MATRICES_PER_CLASS) for d in PHASE1_DIMENSIONS}
+    datasets = {d: load_dataset(data_path("train", d, args.seed)) for d in args.dims}
 
     train_jordan_net(
         model,
         datasets,
         checkpoint_path=BASE_CHECKPOINT,
         device=device,
-        num_epochs=40,
+        num_epochs=args.epochs,
         batch_size=64,
         lr=5e-4,
         patience=8,
