@@ -36,6 +36,7 @@ import time
 
 import numpy as np
 import pandas as pd
+import scipy.linalg
 
 from jordan_transformer.jordan import (
     OPLUS_DIMENSIONS,
@@ -50,6 +51,33 @@ from jordan_transformer.jordan import (
 # Grid G of plan §3.4: tau = 10^(-12 + 0.25 i), i = 0..52.
 TAU_GRID = 10.0 ** (-12 + 0.25 * np.arange(53))
 ROWS_PER_TASK = 500  # matrices per worker task
+
+
+def svd(M, compute_uv=True):
+    """
+    SVD of one matrix (or a stack): NumPy (LAPACK gesdd, divide and conquer),
+    and on non-convergence LAPACK gesvd (QR iteration), which computes the
+    same decomposition with a slower but more robust algorithm. gesdd
+    occasionally fails on matrices with many tiny singular values, i.e. on
+    nearly nilpotent ones (cluster run 547672, d = 50, 64).
+
+    Returns (s, Vt) if ``compute_uv``, else s; s in descending order.
+    """
+    try:
+        if compute_uv:
+            _, s, Vt = np.linalg.svd(M)
+            return s, Vt
+        return np.linalg.svd(M, compute_uv=False)
+    except np.linalg.LinAlgError:
+        if M.ndim == 3:
+            out = [svd(X, compute_uv) for X in M]
+            return (
+                tuple(np.stack(z) for z in zip(*out)) if compute_uv else np.stack(out)
+            )
+        if compute_uv:
+            _, s, Vt = scipy.linalg.svd(M, lapack_driver="gesvd")
+            return s, Vt
+        return scipy.linalg.svd(M, compute_uv=False, lapack_driver="gesvd")
 
 
 def power_norms(A):
@@ -68,7 +96,7 @@ def power_norms(A):
     for p in range(d):
         if p > 0:
             X = X @ A
-        out[:, p] = np.linalg.norm(X, 2, axis=(1, 2))
+        out[:, p] = svd(X, compute_uv=False)[:, 0]
     return out
 
 
@@ -110,7 +138,7 @@ def staircase_sizes(A, tau):
     M = A
     sizes = []
     while M.shape[0] > 0:
-        _, s, Vt = np.linalg.svd(M)
+        s, Vt = svd(M)
         # w >= 1: A is assumed nilpotent; this also bounds the levels by d.
         w = max(1, int(np.sum(s <= tau)))
         V_rest = Vt[: M.shape[0] - w].T
