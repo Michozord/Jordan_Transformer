@@ -38,9 +38,10 @@ EXTENDED_CHECKPOINT = os.path.join(CHECKPOINT_DIR, "model_jordan_modified.pth")
 # experiments, §5.1). JORDAN_DATA_DIR points them e.g. to /shared/results.
 DATA_DIR = os.environ.get("JORDAN_DATA_DIR", os.path.join("jordan_transformer", "data"))
 
-PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28]
-# 50 and 64: scalability beyond the paper's dimensions (plan 2026-10-24, §4).
-PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7, 50, 64]
+# 50 and 64: scalability beyond the paper's dimensions; 50 in Phase 1, 64 is
+# the Phase 2 extension beyond all Phase 1 dimensions (plan 2026-10-24, §4, §8.1).
+PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28, 50]
+PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7, 64]
 # Padded test sets A_0 (+) 0, Eq. (14): (d_2, d_1) = (dim of A_0, dim seen by the model)
 OPLUS_DIMENSIONS = [(16, 19), (27, 28), (29, 33)]
 
@@ -922,14 +923,81 @@ RESULT_COLUMNS = [
     "lower_class",
     "upper_class",
     "pred_class",
+    "pred_alpha",
     "emd_loss",
     "E_norm",
     "S_cond",
     "rad",
 ]
 
+# Grid of the quantile level alpha (plan 2026-10-24_baselines_and_final_
+# experiments, §8.2): 0.02, 0.04, ..., 0.98.
+ALPHA_GRID = np.round(0.02 * np.arange(1, 50), 2)
 
-def evaluate(model, data, device, chunk_size=20_000):
+
+def quantile_prediction(logits, alpha):
+    """
+    Quantile decision rule (plan 2026-10-24_baselines_and_final_experiments,
+    §8.2): m_alpha = min{k : F_hat_k >= alpha}, with the predicted CDF
+    F_hat_k = sum_{i<=k} softmax(logits)_i; D if no such k (rounding).
+
+    Parameters:
+        logits: torch.Tensor (N, D) on the CPU.
+        alpha: float or np.ndarray (G,) of levels in (0, 1).
+    Returns:
+        np.ndarray (N,) or (N, G) of int, 1-based block sizes.
+    """
+    F = torch.softmax(logits.double(), dim=-1).cumsum(dim=-1).numpy()  # (N, D)
+    a = np.asarray(alpha, dtype=float)
+    reached = F[:, :, None] >= a.reshape(1, 1, -1)  # (N, D, G)
+    # argmax gives the first k with F_hat_k >= alpha (0 if there is none).
+    m = np.where(reached.any(axis=1), reached.argmax(axis=1) + 1, F.shape[1])
+    return m[:, 0] if a.ndim == 0 else m
+
+
+def tuned_alpha(model, D, device):
+    """
+    alpha* of plan §8.2 for the model dimension D: the smallest alpha of
+    ``ALPHA_GRID`` with the largest interval accuracy on the validation set
+    ``val_d{D}.npz``. Read from ``RESULTS_DIR/alpha_d{D}.csv`` if it exists
+    (so padded tests reuse the alpha of d_1), otherwise tuned and written
+    there together with the validation curve and the argmax accuracy.
+
+    Returns:
+        float alpha*.
+    """
+    path = os.path.join(RESULTS_DIR, f"alpha_d{D}.csv")
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            return float(next(csv.DictReader(f))["alpha"])
+    val = load_dataset(data_path("val", D))
+    model.eval()
+    logits = predict_logits(model, D, power_storage(val["inputs"], device), device)
+    L, U = val["m_gen"], val["U"]
+    m = quantile_prediction(logits, ALPHA_GRID)  # (N, G)
+    curve = np.mean((m >= L[:, None]) & (m <= U[:, None]), axis=0)
+    i = int(np.argmax(curve))  # first, i.e. smallest, maximiser
+    m_argmax = torch.argmax(logits, dim=-1).numpy() + 1
+    acc_argmax = np.mean((m_argmax >= L) & (m_argmax <= U))
+    if i in (0, len(ALPHA_GRID) - 1):
+        print(f"WARNING: alpha = {ALPHA_GRID[i]} is at the edge of the grid.")
+    print(
+        f"d={D}: alpha*={ALPHA_GRID[i]:.2f} (val acc {curve[i]:.4f}; "
+        f"argmax {acc_argmax:.4f})"
+    )
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["d", "alpha", "val_acc", "val_acc_argmax"])
+        writer.writerow([D, ALPHA_GRID[i], curve[i], acc_argmax])
+    with open(os.path.join(RESULTS_DIR, f"alpha_curve_d{D}.csv"), "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["alpha", "val_acc"])
+        writer.writerows(zip(ALPHA_GRID, curve))
+    return float(ALPHA_GRID[i])
+
+
+def evaluate(model, data, device, alpha=None, chunk_size=20_000):
     """
     Evaluate ``model`` on a data set (``load_dataset`` / ``generate_dataset``)
     whose matrices have the model dimension D = data["inputs"].shape[-1]
@@ -939,8 +1007,9 @@ def evaluate(model, data, device, chunk_size=20_000):
     Returns:
         dict with lists keyed by ``RESULT_COLUMNS``, in the row order of
         ``data``: class indices L - 1 = m_gen - 1 and U - 1 of the labels,
-        predicted class indices (argmax of q_hat), per-sample EMD loss, eps,
-        kappa(S) and rho(A).
+        predicted class indices (argmax of q_hat; and the quantile rule
+        ``quantile_prediction`` with ``alpha`` as "pred_alpha" if alpha is
+        given), per-sample EMD loss, eps, kappa(S) and rho(A).
     """
     model.eval()
     D = data["inputs"].shape[-1]
@@ -953,6 +1022,8 @@ def evaluate(model, data, device, chunk_size=20_000):
         "S_cond": data["cond_S"].tolist(),
         "rad": data["rho"].tolist(),
     }
+    if alpha is not None:
+        results["pred_alpha"] = []
     for start in range(0, len(data["inputs"]), chunk_size):
         X = power_storage(data["inputs"][start : start + chunk_size], device)
         logits = predict_logits(model, D, X, device)
@@ -960,6 +1031,10 @@ def evaluate(model, data, device, chunk_size=20_000):
             logits, data["targets"][start : start + chunk_size], reduction="none"
         )
         results["pred_class"].extend(torch.argmax(logits, dim=-1).tolist())
+        if alpha is not None:
+            results["pred_alpha"].extend(
+                (quantile_prediction(logits, alpha) - 1).tolist()
+            )
         results["emd_loss"].extend(loss.tolist())
     return results
 
@@ -967,8 +1042,9 @@ def evaluate(model, data, device, chunk_size=20_000):
 def save_results(results, path):
     """Write the output of ``evaluate`` to a CSV file at ``path``."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    columns = [key for key in RESULT_COLUMNS if key in results]
     with open(path, mode="w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(RESULT_COLUMNS)
-        writer.writerows(zip(*(results[key] for key in RESULT_COLUMNS)))
+        writer.writerow(columns)
+        writer.writerows(zip(*(results[key] for key in columns)))
     return path

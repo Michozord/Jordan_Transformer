@@ -27,7 +27,7 @@ from jordan_transformer.make_tables import results_dir
 
 # (label, prediction column, color, marker); network first.
 CURVES = [
-    ("Network", "pred_class", "navy", "o"),
+    ("Network", None, "navy", "o"),  # column chosen by --network-pred
     ("Rank of powers", "pred_rank", "darkgoldenrod", "x"),
     ("Staircase", "pred_staircase", "seagreen", "s"),
 ]
@@ -72,6 +72,10 @@ def main():
     parser.add_argument("--baselines", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--d", type=int, default=28)
     parser.add_argument("--figures", default=FIGURES_DIR)
+    # Quantile rule of plan 2026-10-24 §8.2 (default) or the argmax.
+    parser.add_argument(
+        "--network-pred", default="pred_alpha", choices=["pred_alpha", "pred_class"]
+    )
     args = parser.parse_args()
 
     matplotlib_update()
@@ -91,7 +95,8 @@ def main():
     ]:
         fig, ax = plt.subplots(figsize=(5, 2.5))
         for label, pred, color, marker in CURVES:
-            frames = network if pred == "pred_class" else [baselines]
+            frames = network if pred is None else [baselines]
+            pred = pred or args.network_pred
             x, acc, acc1 = binned_accuracy(frames, pred, metric, bins)
             ax.plot(
                 x, acc.values, "-", marker=marker, color=color, label=f"{label} (Acc)"

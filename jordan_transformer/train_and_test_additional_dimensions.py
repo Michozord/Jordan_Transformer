@@ -1,7 +1,8 @@
 """
 Phase 2 (Sec. 3.3): train Encoders and Heads for the dimensions ``--dims``
 (default ``PHASE2_DIMENSIONS``) with the Transformer of the Phase 1 model
-frozen, then test them (Sec. 4.1).
+frozen, then test them (Sec. 4.1) with the quantile rule of plan
+2026-10-24 §8.2 (alpha* tuned on the validation sets).
 
 Reads the training sets ``train_s{seed}_d{d}.npz`` and the test sets
 ``test_d{d}.npz`` of ``make_data.py`` (plan
@@ -35,6 +36,7 @@ from jordan_transformer.jordan import (
     load_model,
     save_results,
     train_jordan_net,
+    tuned_alpha,
 )
 
 
@@ -73,7 +75,8 @@ def main():
     model = load_model(EXTENDED_CHECKPOINT, device=device)
     for d in args.dims:
         print(f"Testing d={d}")
-        results = evaluate(model, load_dataset(data_path("test", d)), device)
+        alpha = tuned_alpha(model, d, device)  # plan 2026-10-24 §8.2
+        results = evaluate(model, load_dataset(data_path("test", d)), device, alpha)
         save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
 
 

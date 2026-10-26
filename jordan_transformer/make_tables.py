@@ -26,8 +26,11 @@ prints them:
     table3_rho.tex, table3_rho_std.tex       network vs rho(A) (Table 3),
     table4_oplus.tex, table4_oplus_std.tex   network on A_0 (+) 0 (Table 4),
     compare_{eps,rho,oplus}_{acc,acc1}.tex   network vs baselines (best in bold),
-    tau.tex                                  tuned tolerances (validation accuracy).
-"--" marks an empty bin or a missing file.
+    tau.tex                                  tuned tolerances (validation accuracy),
+    alpha.tex                                tuned quantile levels of the network.
+"--" marks an empty bin or a missing file. The network prediction is the
+quantile rule of plan 2026-10-24 §8.2 (``--network-pred pred_alpha``, the
+default) or the argmax (``pred_class``).
 
 Run from the repository root, e.g.
     python -m jordan_transformer.make_tables --runs runs/seed0 runs/seed1 \\
@@ -67,9 +70,10 @@ QUANTITIES = {"eps": ("E_norm", "$\\varepsilon$"), "rho": ("rad", "$\\rho(A)$")}
 
 ACC1 = "Acc@$\\pm$1"
 NETWORK_METRICS = ["Avg. EMD", "Acc", ACC1, "Cert."]
-# Method label -> prediction column ("pred_class" in the network CSVs)
+# Method label -> prediction column of the baseline CSVs; the network column
+# is chosen by --network-pred.
 METHODS = {
-    "Network": "pred_class",
+    "Network": None,
     "Rank of powers": "pred_rank",
     "Staircase": "pred_staircase",
 }
@@ -223,8 +227,8 @@ def check_same_rows(frames, name):
             raise RuntimeError(f"{name}: network and baseline rows differ.")
 
 
-def dimension_header(d):
-    return f"$d={d}^{{\\dagger}}$" if d in PHASE1_DIMENSIONS else f"$d={d}$"
+def dimension_header(d, phase1_dims):
+    return f"$d={d}^{{\\dagger}}$" if d in phase1_dims else f"$d={d}$"
 
 
 def main():
@@ -234,6 +238,16 @@ def main():
     parser.add_argument("--dims", type=int, nargs="+", default=TABLE_DIMENSIONS)
     parser.add_argument("--pairs", nargs="+", default=None, help="d2:d1")
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "tables"))
+    parser.add_argument(
+        "--network-pred", default="pred_alpha", choices=["pred_alpha", "pred_class"]
+    )
+    parser.add_argument(
+        "--phase1-dims",
+        type=int,
+        nargs="+",
+        default=PHASE1_DIMENSIONS,
+        help="dimensions marked with a dagger (Phase 1 of the runs)",
+    )
     args = parser.parse_args()
     pairs = (
         [tuple(int(x) for x in p.split(":")) for p in args.pairs]
@@ -249,7 +263,10 @@ def main():
 
     # Test sets: (name of the CSV, column header of the tables).
     sets = {
-        "plain": [(f"results_{d}.csv", dimension_header(d)) for d in args.dims],
+        "plain": [
+            (f"results_{d}.csv", dimension_header(d, args.phase1_dims))
+            for d in args.dims
+        ],
         "oplus": [
             (f"results_oplus_{d2}_{d1}.csv", f"$d_2={d2}$, $d_1={d1}$")
             for d2, d1 in pairs
@@ -273,7 +290,7 @@ def main():
             nets = loaded[name][0]
             if not nets:
                 continue
-            mean, std = seed_metrics(nets, column, bins)
+            mean, std = seed_metrics(nets, column, bins, args.network_pred)
             means.append(mean)
             stds.append(std)
             headers.append(header)
@@ -310,7 +327,7 @@ def main():
                 continue
             headers.append(header)
             per_method["Network"].append(
-                seed_metrics(nets, column, bins)[0] if nets else None
+                seed_metrics(nets, column, bins, args.network_pred)[0] if nets else None
             )
             for method, pred in list(METHODS.items())[1:]:
                 per_method[method].append(
@@ -338,6 +355,30 @@ def main():
             "tau.tex",
             tabular(["$d$", "$\\tau^*$ rank of powers", "$\\tau^*$ staircase"], body),
         )
+
+    # ===== Tuned quantile levels of the network (plan 2026-10-24 §8.2) =====
+    rows = []
+    for d in sorted(set(args.dims) | {d1 for _, d1 in pairs}):
+        frames = [
+            load_csv(os.path.join(results_dir(run), f"alpha_d{d}.csv"))
+            for run in args.runs
+        ]
+        frames = [f for f in frames if f is not None]
+        if frames:
+            a = pd.concat(frames)
+            rows.append(
+                f"${d}$ & {a.alpha.mean():.2f} ({a.alpha.min():.2f}--"
+                f"{a.alpha.max():.2f}) & {a.val_acc.mean():.3f} & "
+                f"{a.val_acc_argmax.mean():.3f}"
+            )
+    if rows:
+        header = [
+            "$d$",
+            "$\\alpha^*$ mean (range)",
+            "val. Acc, $\\hat m_{\\alpha^*}$",
+            "val. Acc, argmax",
+        ]
+        write("alpha.tex", tabular(header, rows))
 
 
 if __name__ == "__main__":

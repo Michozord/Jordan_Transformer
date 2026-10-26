@@ -12,7 +12,9 @@ Correctness checks of ``baselines.py`` and of the labels of
    ``plans/2026-10-14_numerical_baseline_prototypes`` exists locally);
 5. invariance of both baselines under zero padding A -> A (+) 0;
 6. labels: lower label = m_gen, L <= U, targets sum to 1 on [L, U], and
-   ``certify`` is not imported by the data generation.
+   ``certify`` is not imported by the data generation;
+7. quantile decision rule of the network (plan §8.4): a hand-computed
+   example, monotonicity in alpha and a NumPy reference.
 
 Run from the repository root (about a minute):
     python -m jordan_transformer.check_baselines
@@ -33,7 +35,9 @@ from jordan_transformer.baselines import (
     staircase_sizes,
 )
 from jordan_transformer.jordan import (
+    ALPHA_GRID,
     TRAIN_NOISE,
+    quantile_prediction,
     generate_dataset,
     generate_matrices,
     sample_similarity,
@@ -196,6 +200,29 @@ def check_labels():
     return ok
 
 
+def check_quantile(rng):
+    """Check 7 (plan §8.4): m_alpha = min{k : F_hat_k >= alpha}."""
+    import torch
+
+    # q_hat = (0.1, 0.3, 0.6): F_hat = (0.1, 0.4, 1.0). Levels away from the
+    # values of F_hat, which softmax reproduces only up to rounding.
+    logits = torch.log(torch.tensor([[0.1, 0.3, 0.6]]))
+    alphas = (0.05, 0.15, 0.39, 0.41, 0.99)
+    hand = [int(quantile_prediction(logits, a)[0]) for a in alphas]
+    ok_hand = hand == [1, 2, 2, 3, 3]
+    logits = torch.tensor(rng.standard_normal((500, 12)) * 3)
+    m = quantile_prediction(logits, ALPHA_GRID)  # (500, G)
+    ok_mono = np.all(np.diff(m, axis=1) >= 0)
+    F = np.cumsum(torch.softmax(logits.double(), dim=-1).numpy(), axis=1)
+    ref = np.stack([np.argmax(F >= a, axis=1) + 1 for a in ALPHA_GRID], axis=1)
+    ok_ref = np.array_equal(m, ref)
+    print(
+        f"check 7 (quantile rule): hand example {hand} {ok_hand}, "
+        f"monotone {ok_mono}, NumPy reference {ok_ref}"
+    )
+    return ok_hand and ok_mono and ok_ref
+
+
 if __name__ == "__main__":
     np.random.seed(0)
     random.seed(0)
@@ -206,5 +233,6 @@ if __name__ == "__main__":
         check_labels(),
         check_prototypes(),
         check_padding(),
+        check_quantile(rng),
     ]
     print("ALL CHECKS PASSED" if all(results) else "SOME CHECKS FAILED")
