@@ -1,15 +1,23 @@
 """
-Phase 2 (Sec. 3.3): train Encoders and Heads for ``PHASE2_DIMENSIONS`` with
-the Transformer of the Phase 1 model frozen, then test them (Sec. 4.1).
+Phase 2 (Sec. 3.3): train Encoders and Heads for the dimensions ``--dims``
+(default ``PHASE2_DIMENSIONS``) with the Transformer of the Phase 1 model
+frozen, then test them (Sec. 4.1) with the quantile rule of plan
+2026-10-24 §8.2 (alpha* tuned on the validation sets).
+
+Reads the training sets ``train_s{seed}_d{d}.npz`` and the test sets
+``test_d{d}.npz`` of ``make_data.py`` (plan
+2026-10-24_baselines_and_final_experiments, §5.1). The torch seed is
+345 + ``--seed``.
 
 Loads ``BASE_CHECKPOINT``, saves ``EXTENDED_CHECKPOINT``, the loss histories
 ``RESULTS_DIR/history_phase2_{d}.csv`` and the test results
-``RESULTS_DIR/results_{d}.csv``.
+``RESULTS_DIR/results_{d}.csv`` (set JORDAN_OUTPUT_DIR per seed).
 
 Run from the repository root:
-    python -m jordan_transformer.train_and_test_additional_dimensions
+    python -m jordan_transformer.train_and_test_additional_dimensions --seed 0
 """
 
+import argparse
 import os
 import random
 
@@ -20,38 +28,42 @@ from jordanutils import get_device
 from jordan_transformer.jordan import (
     BASE_CHECKPOINT,
     EXTENDED_CHECKPOINT,
-    PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
     RESULTS_DIR,
+    data_path,
     evaluate,
-    generate_dataset,
+    load_dataset,
     load_model,
     save_results,
     train_jordan_net,
+    tuned_alpha,
 )
-
-MATRICES_PER_CLASS_TRAIN = 1200
-MATRICES_PER_CLASS_TEST = 10_000
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Phase 2 training and tests.")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--dims", type=int, nargs="+", default=PHASE2_DIMENSIONS)
+    parser.add_argument("--epochs", type=int, default=40)
+    args = parser.parse_args()
+
     device = get_device()
 
     # ===== TRAINING =====
-    np.random.seed(345)
-    random.seed(345)
-    torch.manual_seed(345)
+    np.random.seed(345 + args.seed)
+    random.seed(345 + args.seed)
+    torch.manual_seed(345 + args.seed)
 
-    model = load_model(BASE_CHECKPOINT, PHASE1_DIMENSIONS, device)
-    for d in PHASE2_DIMENSIONS:
+    model = load_model(BASE_CHECKPOINT, device=device)
+    for d in args.dims:
         model.add_dimension(d)
-        datasets = {d: generate_dataset(d, MATRICES_PER_CLASS_TRAIN)}
+        datasets = {d: load_dataset(data_path("train", d, args.seed))}
         model = train_jordan_net(
             model,
             datasets,
             checkpoint_path=EXTENDED_CHECKPOINT,
             device=device,
-            num_epochs=40,
+            num_epochs=args.epochs,
             batch_size=64,
             lr=4e-4,
             patience=8,
@@ -60,14 +72,11 @@ def main():
         )
 
     # ===== TESTS =====
-    model = load_model(
-        EXTENDED_CHECKPOINT, PHASE1_DIMENSIONS + PHASE2_DIMENSIONS, device
-    )
-    np.random.seed(123)
-    random.seed(123)
-    torch.manual_seed(123)
-    for d in PHASE2_DIMENSIONS:
-        results = evaluate(model, d, device, matrices_per_class=MATRICES_PER_CLASS_TEST)
+    model = load_model(EXTENDED_CHECKPOINT, device=device)
+    for d in args.dims:
+        print(f"Testing d={d}")
+        alpha = tuned_alpha(model, d, device)  # plan 2026-10-24 §8.2
+        results = evaluate(model, load_dataset(data_path("test", d)), device, alpha)
         save_results(results, os.path.join(RESULTS_DIR, f"results_{d}.csv"))
 
 

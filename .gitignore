@@ -27,3 +27,6 @@ slurm/
 
 # Experiment outputs
 jordan_transformer/results/
+# Stored data sets and experiment runs
+jordan_transformer/data/
+runs/

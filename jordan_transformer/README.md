@@ -8,45 +8,61 @@ that the package imports and relative paths resolve:
 .\venv\Scripts\python.exe -m jordan_transformer.<script>
 ```
 
-The scripts take no command-line arguments. Seeds, dataset sizes and other
-settings are constants at the top of each script.
+Without arguments the scripts use the sizes and dimensions of the paper; see
+`--help` of each script for the options (seed, dimensions, sizes).
 
 ## Layout
 
 - `jordan.py`: the library. It contains the data generation (Eq. (10)), the
-  model input (powers computed per batch), the certified label bounds
-  L ≤ m_* ≤ U with the uniform interval targets, the model (`JordanNet`), training with the squared EMD
-  loss, evaluation, and the shared paths and constants. The label bounds are
-  described in `plans/2026-10-12_certified_interval_targets.md` (local only).
-- `certify.py`: the certified numerical algorithm, L_A <= m_* <= U_A computed
-  from the matrix alone (plan `plans/2026-10-17_certified_algorithm_and_hybrid.md`,
-  local only). `check_certify.py` runs its sanity checks.
-- `checkpoints/`: `model_jordan.pth` (Phase 1) and `model_jordan_modified.pth`
-  (Phase 2).
-  These were trained before the encoder input became [vec(T^k); k/d] and
-  can no longer be loaded. Regenerate them with steps 1 and 3 below.
-- `results/`: CSV results and training histories. This folder is not tracked
-  by git.
+  model input (powers computed per batch), the labels L = m_gen ≤ m_* ≤ U with
+  the uniform interval targets on [L, U], the model (`JordanNet`), training
+  with the squared EMD loss, evaluation, and the shared paths and constants.
+  The labels are described in `plans/2026-10-12_certified_interval_targets.md`
+  and `plans/2026-10-24_baselines_and_final_experiments.md` (local only).
+- `make_data.py`: generates and stores the training, validation and test sets
+  (CPU only, in parallel).
+- `baselines.py`: the two classical baselines computed from A alone, the
+  numerical rank of the powers and the greedy staircase, with the tolerance
+  tuned on the validation sets. `check_baselines.py` runs their correctness
+  checks (about 10 s).
+- `certify.py`: the certified numerical algorithm L_A ≤ m_* ≤ U_A (not used
+  by the experiments; plan `plans/2026-10-17_certified_algorithm_and_hybrid.md`).
+  `check_certify.py` runs its sanity checks.
+- `checkpoints/`, `results/`: written by the scripts (redirect both with the
+  environment variable `JORDAN_OUTPUT_DIR`, e.g. one directory per seed).
+  `results/` is not tracked by git.
+- `data/`: the stored data sets (redirect with `JORDAN_DATA_DIR`); not tracked.
 - Figures are written to `latex/images/`.
 
 ## Pipeline
 
-Run the scripts in this order:
+1. Data (CPU): `make_data --kind test`, `--kind oplus`, `--kind val`, and
+   `--kind train --seeds 0 1 2 3 4`. Files `data/{train_s{s},val,test}_d{d}[_pad{d1}].npz`.
+2. For every seed s (GPU), with `JORDAN_OUTPUT_DIR=runs/seed{s}`:
 
-| Step | Script | Paper | Output |
-|------|--------|-------|--------|
-| 1 | `train_from_scratch` | Sec. 3.3, Phase 1 | `checkpoints/model_jordan.pth`, `results/history_phase1.csv` |
-| 2 | `test` | Sec. 4.1, Tables 2–3 | `results/results_{d}.csv` for the Phase 1 dimensions |
-| 3 | `train_and_test_additional_dimensions` | Sec. 3.3, Phase 2, Tables 2–3 | `checkpoints/model_jordan_modified.pth`, `results/history_phase2_{d}.csv`, `results/results_{d}.csv` |
-| 4 | `test_oplus` | Sec. 4.1, Table 4 | `results/results_oplus_{d2}_{d1}.csv` |
-| 5 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
-| 6 | `make_tables` | Tables 2–4 (needs the CSVs from steps 2–4) | LaTeX table bodies printed to the console |
-| 7 | `plot_baseline` | Fig. 4 (needs `results/results_28.csv`) | `latex/images/j8_naive_{a,b}.pdf` |
-| 8 | `plot_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
-| 9 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
+   | Step | Script | Paper | Output |
+   |------|--------|-------|--------|
+   | 1 | `train_from_scratch --seed s` | Sec. 3.3, Phase 1 | `checkpoints/model_jordan.pth`, `results/history_phase1.csv` |
+   | 2 | `test` | Sec. 4.1, Tables 2–3 | `results/results_{d}.csv` for the Phase 1 dimensions |
+   | 3 | `train_and_test_additional_dimensions --seed s` | Sec. 3.3, Phase 2, Tables 2–3 | `checkpoints/model_jordan_modified.pth`, `results/history_phase2_{d}.csv`, `results/results_{d}.csv` |
+   | 4 | `test_oplus` | Sec. 4.1, Table 4 | `results/results_oplus_{d2}_{d1}.csv` |
+
+3. Baselines (CPU): `baselines --out runs/baselines`, the same CSV layout.
+4. `make_tables --runs runs/seed0 ... runs/seed4 --baselines runs/baselines
+   --out runs/tables`: complete LaTeX tables (mean over seeds, std, network
+   vs baselines). `plot_baseline --runs ... --baselines ...`: Fig. 4.
+
+Other scripts:
+
+| Script | Paper | Output |
+|--------|-------|--------|
+| `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
+| `plot_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
+| `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
 
 Sanity checks, which are quick to run:
 
+- `check_baselines` checks the baselines and the labels.
 - `check_parameter_counts` checks the formulas of Table 1.
 - `experiment_small` trains and tests the model on d = 4 and 8 only (2
   seeds). It is used to try architecture changes cheaply before a full rerun.
@@ -55,26 +71,10 @@ Sanity checks, which are quick to run:
   unchanged: the Transformer, the LayerNorm, and the Phase 1 encoders and
   heads.
 
-Training and evaluation take a long time and need a lot of memory. Tests use
-10,000 matrices per class, generated in chunks of 1,000. GPU support is
-selected by `jordanutils.get_device()`: DirectML first, then CUDA, then CPU.
-
-## Certified algorithm and the hybrid
-
-These scripts take command-line arguments (they are also run as cluster jobs).
-Run them in this order:
-
-| Step | Command | Output |
-|------|---------|--------|
-| 1 | `make_certified_labels --d D --split train --per-class N` (and `--split test`) | `results/certified/{train,test}_d{D}.npz`: matrices, generator bounds, L_A, U_A, tries, time |
-| 2 | `train_hint` (`--dims ...`) | `results/hint/`: hint network, hints for the test matrices, `hint_quality.md` |
-| 3 | `evaluate_hybrid --per-class N` (`--dims ...`) | `results/hybrid/tables.md`: search with and without a hint |
-
-Labels: `generate_dataset` always uses the lower label L = max(m_gen, L_A),
-where L_A comes from the certified search on the matrix (run in parallel,
-`JORDAN_WORKERS` processes). Scripts that generate data must therefore be
-started as modules with an `if __name__ == "__main__"` guard (Windows).
-
-`check_certify` runs the correctness checks of `certify.py` (about 20 s).
-The network input is set by the environment variables `JORDAN_INPUT`
-(`schur` or `raw`) and `JORDAN_POWERS` (`single` or `double`); see `jordan.py`.
+GPU support is selected by `jordanutils.get_device()`: DirectML first, then
+CUDA, then CPU. The network input is set by the environment variables
+`JORDAN_INPUT` (`schur` or `raw`) and `JORDAN_POWERS` (`single` or `double`;
+the final experiments use `double`, see the plan of 2026-10-24); see
+`jordan.py`. `make_data` and `baselines` use `JORDAN_WORKERS` processes (or
+`--workers`) and must be started as modules (Windows needs the
+`if __name__ == "__main__"` guard).
