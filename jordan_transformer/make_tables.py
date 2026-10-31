@@ -25,6 +25,9 @@ prints them:
     table2_eps.tex, table2_eps_std.tex       network vs eps (Table 2),
     table3_rho.tex, table3_rho_std.tex       network vs rho(A) (Table 3),
     table4_oplus.tex, table4_oplus_std.tex   network on A_0 (+) 0 (Table 4),
+    table{2,3,4}_*_main.tex                  Acc, Acc@+-1 (mean +- std over the
+                                             seeds) and Cert. in percent for the
+                                             columns ``--main-dims`` (main text),
     compare_{eps,rho,oplus}_{acc,acc1}.tex   network vs baselines (best in bold),
     tau.tex                                  tuned tolerances (validation accuracy),
     alpha.tex                                tuned quantile levels of the network.
@@ -49,6 +52,9 @@ from jordan_transformer.jordan import OPLUS_DIMENSIONS, PHASE1_DIMENSIONS, RESUL
 # Columns of Tables 2 and 3; dimensions marked with \dagger were used to train
 # the Transformer.
 TABLE_DIMENSIONS = [6, 9, 12, 15, 19, 25, 28, 33, 35, 50, 64]
+# Columns of the mean +- std tables of the main text: three Phase 1 and three
+# Phase 2 dimensions over the whole range (full tables go to the appendix).
+MAIN_DIMENSIONS = [6, 19, 28, 35, 50, 64]
 
 # Bins as (label, lower, upper): lower < x <= upper, or x == 0 if both are 0.
 EPS_BINS = [
@@ -153,11 +159,24 @@ def tabular(header, body, n_label_columns=1):
     return "\n".join(lines)
 
 
-def network_table(results, bins, first_header, column_headers, metrics):
+def fmt_pm(mean, std=None):
+    """Main-text cell in percent with one decimal: 'mean +- std', the std in a
+    smaller font (narrow enough for six columns at a 372pt text width)."""
+    if mean is None or np.isnan(mean):
+        return "--"
+    if std is None or np.isnan(std):
+        return f"{100 * mean:.1f}"
+    return f"{100 * mean:.1f}{{\\scriptsize$\\pm${100 * std:.1f}}}"
+
+
+def network_table(results, bins, first_header, column_headers, metrics, stds=None):
     """
     Table 2/3/4 layout: one block per metric, one row per bin, one column per
     entry of ``results`` (list of dicts metric -> values). Acc@+-1 is shown
-    for the two largest bins only.
+    for the two largest bins only. With ``stds`` (same structure as
+    ``results``) the cells are 'mean +- std' in percent (``fmt_pm``); Cert.
+    describes the test set, which is the same for all seeds, so it is shown
+    without a std.
     """
     body = []
     for i_metric, metric in enumerate(metrics):
@@ -166,7 +185,15 @@ def network_table(results, bins, first_header, column_headers, metrics):
         body.append(f"\\textbf{{{metric}}}" + " &" * len(column_headers))
         rows = range(len(bins) - 2, len(bins)) if metric == ACC1 else range(len(bins))
         for i in rows:
-            body.append(" & ".join([bins[i][0], *(fmt(r[metric][i]) for r in results)]))
+            if stds is None:
+                cells = [fmt(r[metric][i]) for r in results]
+            elif metric == "Cert.":
+                cells = [fmt_pm(r[metric][i]) for r in results]
+            else:
+                cells = [
+                    fmt_pm(r[metric][i], s[metric][i]) for r, s in zip(results, stds)
+                ]
+            body.append(" & ".join([bins[i][0], *cells]))
     return tabular([first_header, *column_headers], body)
 
 
@@ -236,6 +263,13 @@ def main():
     parser.add_argument("--runs", nargs="+", default=[RESULTS_DIR])
     parser.add_argument("--baselines", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--dims", type=int, nargs="+", default=TABLE_DIMENSIONS)
+    parser.add_argument(
+        "--main-dims",
+        type=int,
+        nargs="+",
+        default=MAIN_DIMENSIONS,
+        help="columns of the mean +- std tables *_main.tex (main text)",
+    )
     parser.add_argument("--pairs", nargs="+", default=None, help="d2:d1")
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "tables"))
     parser.add_argument(
@@ -285,7 +319,7 @@ def main():
 
     def network_results(kind, quantity, bins):
         column = QUANTITIES[quantity][0]
-        means, stds, headers = [], [], []
+        means, stds, headers, names = [], [], [], []
         for name, header in sets[kind]:
             nets = loaded[name][0]
             if not nets:
@@ -294,7 +328,8 @@ def main():
             means.append(mean)
             stds.append(std)
             headers.append(header)
-        return means, stds, headers
+            names.append(name)
+        return means, stds, headers, names
 
     # ===== Tables 2-4: network =====
     for kind, quantity, bins, name in [
@@ -302,7 +337,7 @@ def main():
         ("plain", "rho", RHO_BINS, "table3_rho"),
         ("oplus", "eps", EPS_BINS, "table4_oplus"),
     ]:
-        means, stds, headers = network_results(kind, quantity, bins)
+        means, stds, headers, names = network_results(kind, quantity, bins)
         first = QUANTITIES[quantity][1]
         write(
             f"{name}.tex", network_table(means, bins, first, headers, NETWORK_METRICS)
@@ -310,6 +345,23 @@ def main():
         write(
             f"{name}_std.tex",
             network_table(stds, bins, first, headers, NETWORK_METRICS[:3]),
+        )
+        # Main-text version: mean +- std for a subset of the columns (all
+        # columns of Table 4).
+        main_names = {f"results_{d}.csv" for d in args.main_dims}
+        keep = [i for i, n in enumerate(names) if kind == "oplus" or n in main_names]
+        write(
+            f"{name}_main.tex",
+            network_table(
+                [means[i] for i in keep],
+                bins,
+                first,
+                [headers[i] for i in keep],
+                # Avg. EMD (the training loss, not in percent) only in the
+                # appendix tables.
+                NETWORK_METRICS[1:],
+                stds=[stds[i] for i in keep],
+            ),
         )
 
     # ===== Comparison with the baselines =====

@@ -1,19 +1,22 @@
 """
 Fig. 5: inspection of the model for d = 15.
 
-For every largest block size m_true and two perturbation magnitudes eps,
+For every generator block size m_gen and two perturbation magnitudes eps,
 averages over ``NUM_SAMPLES`` matrices of the form (10) (generated as the
 test sets, with fixed eps)
   (a)-(b) the norms ||y_k|| of the encoder outputs (before the LayerNorm),
-  (c)-(d) the importance of every token, computed from the attention weights
-          by attention rollout (see ``attention_rollout``).
+  (c)-(d) the importance of every token y_k: the average attention weight it
+          receives (see ``token_importance``).
 
-Loads ``EXTENDED_CHECKPOINT`` and saves ``FIGURES_DIR/j8_attention.pdf``.
+Loads ``--checkpoint`` (default ``EXTENDED_CHECKPOINT``) and saves
+``j8_attention.pdf`` to ``--figures`` (default ``FIGURES_DIR``). Set
+``JORDAN_POWERS`` as in the training of the checkpoint.
 
 Run from the repository root:
-    python -m jordan_transformer.plot_inspection
+    python -m jordan_transformer.plot_inspection --checkpoint path/to/model.pth
 """
 
+import argparse
 import os
 import random
 
@@ -24,6 +27,7 @@ from matplotlib.colors import AsinhNorm
 
 from plt_dict import matplotlib_update
 from jordan_transformer.jordan import (
+    EPS_MAX,
     EXTENDED_CHECKPOINT,
     FIGURES_DIR,
     generate_dataset,
@@ -33,30 +37,37 @@ from jordan_transformer.jordan import (
 
 D = 15
 NUM_SAMPLES = 100
-EPSILONS = [1e-4, 1e-2]
-EPSILON_LABELS = {1e-4: r"$\varepsilon = 10^{-4}$", 1e-2: r"$\varepsilon = 0.01$"}
+# eps = 0.1 = EPS_MAX itself fails the witness check of ``label_bounds`` for
+# every matrix (||N - J|| is 0.1 only up to rounding, plus the allowance), so
+# the largest value is taken a relative 1e-6 below it.
+EPS_TOP = EPS_MAX * (1 - 1e-6)
+EPSILONS = [1e-3, EPS_TOP]
+EPSILON_LABELS = {1e-3: r"$\varepsilon = 10^{-3}$", EPS_TOP: r"$\varepsilon = 0.1$"}
 
 
-def attention_rollout(all_attentions):
+def token_importance(all_attentions):
     """
-    Attention rollout over the two Transformer layers:
-        R = (W_2 + I)/2 @ (W_1 + I)/2,
+    Importance of every token k: the average attention weight it receives,
+        I_k = 1 / (n_layers L) * sum_l sum_q W_l[q, k],
     where W_l (B, L, L) are the head-averaged attention matrices of layer l
-    and I accounts for the residual connections.
+    (rows = queries q, columns = keys k; every row sums to 1, so the I_k
+    of a sample sum to 1). Returns (B, L).
     """
-    eye = torch.eye(all_attentions[0].shape[-1])
-    A1 = (all_attentions[0] + eye) / 2
-    A2 = (all_attentions[1] + eye) / 2
-    return torch.bmm(A2, A1)
+    return torch.stack(all_attentions).mean(dim=(0, 2))
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Fig. 5: model inspection.")
+    parser.add_argument("--checkpoint", default=EXTENDED_CHECKPOINT)
+    parser.add_argument("--figures", default=FIGURES_DIR)
+    args = parser.parse_args()
+
     matplotlib_update()
     torch.manual_seed(123)
     np.random.seed(123)
     random.seed(123)
 
-    model = load_model(EXTENDED_CHECKPOINT)
+    model = load_model(args.checkpoint)
 
     plot_data = {}
     for eps in EPSILONS:
@@ -76,10 +87,8 @@ def main():
             # Norms ||y_k||, averaged over samples: (D,)
             enc_rows.append(torch.norm(enc_outputs, p=2, dim=2).mean(dim=0).numpy())
 
-            # Token importance: mean over query positions of the rollout,
-            # averaged over samples: (D,)
-            importance = attention_rollout(att_weights).mean(dim=1)
-            att_rows.append(importance.mean(dim=0).numpy())
+            # Token importance, averaged over samples: (D,)
+            att_rows.append(token_importance(att_weights).mean(dim=0).numpy())
 
         plot_data[eps] = {
             "encoder": np.stack(enc_rows),
@@ -124,7 +133,7 @@ def main():
     for ax, title in zip(axes.flat, ["(a)", "(b)", "(c)", "(d)"]):
         ax.set_title(title)
         ax.set_xlabel(r"$k$")
-        ax.set_ylabel(r"$m_{\mathrm{true}}$")
+        ax.set_ylabel(r"$m_{\mathrm{gen}}$")
         ax.set_xticks([])
         ax.set_yticks([])
 
@@ -143,8 +152,8 @@ def main():
     fig.colorbar(im_enc, ax=[axes[0, 0], axes[0, 1]], shrink=1)
     fig.colorbar(im_att, ax=[axes[1, 0], axes[1, 1]], shrink=1)
 
-    plt.savefig(os.path.join(FIGURES_DIR, "j8_attention.pdf"))
-    plt.show()
+    os.makedirs(args.figures, exist_ok=True)
+    plt.savefig(os.path.join(args.figures, "j8_attention.pdf"))
 
 
 if __name__ == "__main__":
