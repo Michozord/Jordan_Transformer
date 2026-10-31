@@ -28,6 +28,8 @@ prints them:
     table{2,3,4}_*_main.tex                  Acc, Acc@+-1 (mean +- std over the
                                              seeds) and Cert. in percent for the
                                              columns ``--main-dims`` (main text),
+    table{2,3}_*_appendix.tex                all metrics (mean +- std) for all
+                                             columns, two tabulars (appendix),
     compare_{eps,rho,oplus}_{acc,acc1}.tex   network vs baselines (best in bold),
     tau.tex                                  tuned tolerances (validation accuracy),
     alpha.tex                                tuned quantile levels of the network.
@@ -161,20 +163,31 @@ def tabular(header, body, n_label_columns=1):
 
 def fmt_pm(mean, std=None):
     """Main-text cell in percent with one decimal: 'mean +- std', the std in a
-    smaller font (narrow enough for six columns at a 372pt text width)."""
+    smaller font via the paper's macro ``\\pmstd`` (narrow enough for six
+    columns at a 372pt text width)."""
     if mean is None or np.isnan(mean):
         return "--"
     if std is None or np.isnan(std):
         return f"{100 * mean:.1f}"
-    return f"{100 * mean:.1f}{{\\scriptsize$\\pm${100 * std:.1f}}}"
+    return f"{100 * mean:.1f}\\pmstd{{{100 * std:.1f}}}"
 
 
-def network_table(results, bins, first_header, column_headers, metrics, stds=None):
+def fmt_pm_raw(mean, std):
+    """'mean +- std' with three decimals, not in percent (Avg. EMD)."""
+    if mean is None or np.isnan(mean):
+        return "--"
+    return f"{mean:.3f}\\pmstd{{{std:.3f}}}"
+
+
+def network_table(
+    results, bins, first_header, column_headers, metrics, stds=None, all_acc1=False
+):
     """
     Table 2/3/4 layout: one block per metric, one row per bin, one column per
     entry of ``results`` (list of dicts metric -> values). Acc@+-1 is shown
-    for the two largest bins only. With ``stds`` (same structure as
-    ``results``) the cells are 'mean +- std' in percent (``fmt_pm``); Cert.
+    for the two largest bins only, or for all bins with ``all_acc1``. With
+    ``stds`` (same structure as ``results``) the cells are 'mean +- std' in
+    percent (``fmt_pm``; Avg. EMD unscaled, ``fmt_pm_raw``); Cert.
     describes the test set, which is the same for all seeds, so it is shown
     without a std.
     """
@@ -183,12 +196,21 @@ def network_table(results, bins, first_header, column_headers, metrics, stds=Non
         if i_metric > 0:
             body.append("\\midrule")
         body.append(f"\\textbf{{{metric}}}" + " &" * len(column_headers))
-        rows = range(len(bins) - 2, len(bins)) if metric == ACC1 else range(len(bins))
+        rows = (
+            range(len(bins) - 2, len(bins))
+            if metric == ACC1 and not all_acc1
+            else range(len(bins))
+        )
         for i in rows:
             if stds is None:
                 cells = [fmt(r[metric][i]) for r in results]
             elif metric == "Cert.":
                 cells = [fmt_pm(r[metric][i]) for r in results]
+            elif metric == "Avg. EMD":
+                cells = [
+                    fmt_pm_raw(r[metric][i], s[metric][i])
+                    for r, s in zip(results, stds)
+                ]
             else:
                 cells = [
                     fmt_pm(r[metric][i], s[metric][i]) for r, s in zip(results, stds)
@@ -363,6 +385,24 @@ def main():
                 stds=[stds[i] for i in keep],
             ),
         )
+        # Appendix version of Tables 2 and 3: all columns and metrics (Acc@+-1
+        # for every bin), mean +- std, split into two tabulars of at most six
+        # columns each so that they fit the text width.
+        if kind == "plain":
+            half = (len(headers) + 1) // 2
+            parts = [
+                network_table(
+                    means[cols],
+                    bins,
+                    first,
+                    headers[cols],
+                    NETWORK_METRICS,
+                    stds=stds[cols],
+                    all_acc1=True,
+                )
+                for cols in (slice(0, half), slice(half, None))
+            ]
+            write(f"{name}_appendix.tex", "\n\n\\medskip\n\n".join(parts))
 
     # ===== Comparison with the baselines =====
     for kind, quantity, bins, name in [
