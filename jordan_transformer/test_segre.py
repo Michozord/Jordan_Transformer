@@ -448,7 +448,8 @@ def pct(x, std=None):
         return "--"
     if std is None or np.isnan(std):
         return f"{100 * x:.1f}"
-    return f"{100 * x:.1f}{{\\scriptsize$\\pm${100 * std:.1f}}}"
+    # \pmstd: macro of the paper for the std in a smaller font.
+    return f"{100 * x:.1f}\\pmstd{{{100 * std:.1f}}}"
 
 
 def bin_label(lo, hi):

@@ -1,24 +1,29 @@
-\documentclass[tikz]{standalone}
+\documentclass[tikz, border=1pt]{standalone}
 \usepackage{tikz}
 \usepackage{xcolor} % Required for colors
 \usepackage{times}
 \usetikzlibrary{positioning, shapes.geometric, calc}
 
 \begin{document}
-\begin{tikzpicture}[ 
+\begin{tikzpicture}[
         % node distance: vertical=1.1cm, horizontal=0.5cm (reduced from 0.9cm)
         node distance=1.1cm and 0.5cm,
         every node/.style={font=\small},
         data/.style={draw, rounded corners, fill=gray!15,
                      minimum width=0.7cm, minimum height=1.3cm},
+        % Encoder inputs: Schur form T^k of A^k and the positional encoding k/d
+        schur/.style={draw, rounded corners, fill=gray!15,
+                      minimum width=0.8cm, minimum height=0.85cm},
+        position/.style={draw, rounded corners, fill=gray!15,
+                         minimum width=0.8cm, minimum height=0.45cm},
         pool/.style={draw, rounded corners, fill=gray!15,
                      minimum width=0.9cm, minimum height=1.4cm},
         norm/.style={draw, rounded corners, fill=gray!15,
-                     minimum width=0.9cm, minimum height=7.5cm},
+                     minimum width=0.9cm, minimum height=8.0cm},
         classifier/.style={draw, rounded corners, fill=orange!25,
                            minimum width=0.9cm, minimum height=2.0cm},
         transformer/.style={draw, rounded corners, fill=blue!20,
-                            minimum width=1.3cm, minimum height=7.5cm}, 
+                            minimum width=1.3cm, minimum height=8.0cm},
         arrow/.style={->, thick},
         encoder/.style={
             draw, trapezium, trapezium angle=75,
@@ -29,28 +34,31 @@
             minimum height=0.9cm
         }
     ]
-    
-    % --- Inputs ---
-    \node[data] (A1) {$A^1$};
-    \node[data, below=of A1] (A2) {$A^2$};
-    \node[below=1.2cm of A2] (dots_input) {\vdots}; 
-    \node[data, below=1.2cm of dots_input] (Ar) {$A^d$};
-    
-    % --- Encoders ---
-    \node[encoder, right=of A1] (E1) {Encoder};
-    \node[encoder, right=of A2] (E2) {Encoder};
-    \node[right=1.4cm of dots_input] (dots_enc) {\vdots}; 
-    \node[encoder, right=of Ar] (Er) {Encoder};
-    
+
+    % --- Encoders (one row per power k = 1, 2, ..., d) ---
+    \node[encoder] (E1) at (0, 0) {Encoder};
+    \node[encoder] (E2) at (0, -2.4) {Encoder};
+    \node (dots_enc) at (0, -4.4) {\vdots};
+    \node[encoder] (Er) at (0, -6.4) {Encoder};
+
+    % --- Inputs: Schur form T^k of A^k (top) and positional encoding k/d (bottom) ---
+    \node[schur, left=0.7cm of E1, yshift=0.38cm] (T1) {$T^1$};
+    \node[position, left=0.7cm of E1, yshift=-0.5cm] (P1) {$1/d$};
+    \node[schur, left=0.7cm of E2, yshift=0.38cm] (T2) {$T^2$};
+    \node[position, left=0.7cm of E2, yshift=-0.5cm] (P2) {$2/d$};
+    \node (dots_input) at ($(T2.center |- dots_enc)$) {\vdots};
+    \node[schur, left=0.7cm of Er, yshift=0.38cm] (Tr) {$T^d$};
+    \node[position, left=0.7cm of Er, yshift=-0.5cm] (Pr) {$d/d$};
+
     % --- y outputs ---
     \node[data, right=of E1] (y1) {$y_1$};
     \node[data, right=of E2] (y2) {$y_2$};
-    \node[right=1.4cm of dots_enc] (dots_y) {\vdots}; 
+    \node[right=1.4cm of dots_enc] (dots_y) {\vdots};
     \node[data, right=of Er] (yr) {$y_d$};
-    
+
     % --- Right Side (Vertically Centered) ---
     \coordinate (centerpoint) at ($(y1.east)!0.5!(yr.east)$);
-    
+
     % Layer Norm placed between y outputs and Transformer
     \node[norm, right=0.6cm of centerpoint] (LN) {\rotatebox{90}{Layer Norm}};
     \node[transformer, right=0.6cm of LN] (T) {\rotatebox{90}{Transformer}};
@@ -58,31 +66,32 @@
     \node[classifier, right=of MP] (C) {\rotatebox{90}{Classifier}};
     \node[data, right=of C] (L) {\rotatebox{90}{Softmax}};
     \node[data, right=of L, minimum width=0.8cm] (Q) {\rotatebox{0}{$\hat{q}$}};
-    
+
     % --- Arrows ---
-    \draw[arrow] (A1) -- (E1);
-    \draw[arrow] (A2) -- (E2);
-    \draw[arrow] (Ar) -- (Er);
-    
+    \foreach \k in {1, 2, r} {
+        \draw[arrow] (T\k.east) -- ($(E\k.west) + (0, 0.18)$);
+        \draw[arrow] (P\k.east) -- ($(E\k.west) + (0, -0.18)$);
+    }
+
     \draw[arrow] (E1) -- (y1);
     \draw[arrow] (E2) -- (y2);
     \draw[arrow] (Er) -- (yr);
-    
+
     % Symmetrical arrows into Layer Norm
     \draw[arrow] (y1.east) -- (LN.west |- y1.east);
     \draw[arrow] (y2.east) -- (LN.west |- y2.east);
     \draw[arrow] (yr.east) -- (LN.west |- yr.east);
-    
+
     % Connection from Layer Norm to Transformer
     \draw[arrow] (LN.east |- y1.east) -- (T.west |- y1.east);
     \draw[arrow] (LN.east |- y2.east) -- (T.west |- y2.east);
     \draw[arrow] (LN.east |- yr.east) -- (T.west |- yr.east);
-    
+
     % Right side flow
     \draw[arrow] (T) -- (MP);
     \draw[arrow] (MP) -- (C);
     \draw[arrow] (C) -- (L);
     \draw[arrow] (L) -- (Q);
-    
+
 \end{tikzpicture}
 \end{document}
