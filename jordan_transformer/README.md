@@ -25,9 +25,6 @@ Without arguments the scripts use the sizes and dimensions of the paper; see
   numerical rank of the powers and the greedy staircase, with the tolerance
   tuned on the validation sets. `check_baselines.py` runs their correctness
   checks (about 10 s).
-- `certify.py`: the certified numerical algorithm L_A ≤ m_* ≤ U_A (not used
-  by the experiments; plan `plans/2026-10-17_certified_algorithm_and_hybrid.md`).
-  `check_certify.py` runs its sanity checks.
 - `checkpoints/`, `results/`: written by the scripts (redirect both with the
   environment variable `JORDAN_OUTPUT_DIR`, e.g. one directory per seed).
   `results/` is not tracked by git.
