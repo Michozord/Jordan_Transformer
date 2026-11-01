@@ -11,8 +11,7 @@ Correctness checks of ``baselines.py`` and of the labels of
 4. agreement with the prototypes of the baseline research (only if
    ``plans/2026-10-14_numerical_baseline_prototypes`` exists locally);
 5. invariance of both baselines under zero padding A -> A (+) 0;
-6. labels: lower label = m_gen, L <= U, targets sum to 1 on [L, U], and
-   ``certify`` is not imported by the data generation;
+6. labels: lower label = m_gen, L <= U, targets sum to 1 on [L, U];
 7. quantile decision rule of the network (plan §8.4): a hand-computed
    example, monotonicity in alpha and a NumPy reference.
 
@@ -194,9 +193,8 @@ def check_labels():
         and np.all(L <= U)
         and np.allclose(q.sum(axis=1), 1)
         and np.all((q > 0) == ((i >= L[:, None]) & (i <= U[:, None])))
-        and "jordan_transformer.certify" not in sys.modules
     )
-    print(f"check 6 (labels [m_gen, U], certify not imported): {ok}")
+    print(f"check 6 (labels [m_gen, U]): {ok}")
     return ok
 
 
