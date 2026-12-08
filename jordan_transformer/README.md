@@ -53,6 +53,7 @@ Other scripts:
 
 | Script | Paper | Output |
 |--------|-------|--------|
+| `plot_random_matrices` | Fig. 1 | `latex/images/random_matrices.pdf`; prints eps, kappa(S), [m_L, m_U] and, with `--runs`, m_hat per seed |
 | `test_segre` | Sec. 4.2, Table 5 | `results/results_segre.csv` and printed metrics |
 | `plot_target` | Fig. 2 | `latex/images/j8_target_eample.pdf` |
 | `plot_inspection` | Fig. 5 | `latex/images/j8_attention.pdf` |
