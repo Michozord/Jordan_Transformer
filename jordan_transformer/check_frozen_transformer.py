@@ -1,5 +1,5 @@
 """
-Sanity check for Phase 2 (Sec. 3.3): Phase 2 only trains the encoders and
+Sanity check for Phase 2 (Sec. 4.3): Phase 2 only trains the encoders and
 heads of the new dimensions, so every parameter of the Phase 1 model (the
 Transformer, the LayerNorm and the Phase 1 encoders and heads) must be
 bitwise identical in ``BASE_CHECKPOINT`` and ``EXTENDED_CHECKPOINT``.

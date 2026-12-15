@@ -1,5 +1,5 @@
 """
-Fig. 2: interval target q (Eq. (target)) vs. the predicted distribution
+Fig. 2: interval target q (Eq. (4.2)) vs. the predicted distribution
 q_hat of the network for one test matrix, and the quantile decision rule
 m_hat = min{k : F_hat_k >= alpha*} (plan 2026-10-24_baselines_and_final_
 experiments, §8.2).

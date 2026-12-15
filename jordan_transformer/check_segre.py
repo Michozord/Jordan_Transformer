@@ -4,7 +4,7 @@ Verification of the reworked Segre test (plan
 ``test_segre``).
 
   2. witness: residual of the computed Jordan basis of A_0 at eps = 0; on
-     matrices of the form (10) with known (S, J) the witness is accepted;
+     matrices of the form (4.1) with known (S, J) the witness is accepted;
   3. ``direct_upper_bound`` >= L on stored test sets; agreement with the
      stored U (computed from the generator);
   4. prediction path: quantile-rule predictions and baselines reproduce the

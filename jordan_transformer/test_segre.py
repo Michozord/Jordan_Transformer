@@ -1,7 +1,7 @@
 """
-Out-of-distribution test (Sec. 4.3, Table 6): matrices with prescribed Segre
+Out-of-distribution test (Sec. 5.3, Table 6): matrices with prescribed Segre
 characteristics, constructed as T^[*] T and T T^[*] following Ran & Wojtylak
-(paper ref. [23]); plan ``plans/2026-10-31_segre_ood_rework.md``.
+(paper ref. [29]); plan ``plans/2026-10-31_segre_ood_rework.md``.
 
 | Matrix         | d  | Segre characteristic of A_0 |
 |----------------|----|-----------------------------|
@@ -14,11 +14,12 @@ Each test matrix is A = A_0 + eps E with ||E||_2 = 1 and
 log(eps) ~ U(log 1e-7, log 1e-3); the four matrices of one draw share eps.
 No rescaling by rho(A) is applied.
 
-Labels L <= m_*(A; eps_max, kappa_max) <= U of Eq. (1) (plan §3.1-§3.2):
-  U from Theorem 6 with singular-value bounds of the powers of A itself
+Labels L <= m_*(A; eps_max, kappa_max) <= U of Problem 2.1 (plan §3.1-§3.2):
+  U from Theorem 3.2(i) with singular-value bounds of the powers of A itself
     (``direct_upper_bound``);
   L = lambda_1 (largest Segre block) if the numerically computed Jordan basis
-    of A_0 (``jordan_witness``) passes the witness check for A
+    of A_0 (``jordan_witness``, one scaling factor per Jordan chain chosen
+    to reduce kappa(S)) passes the witness check for A
     (``witness_check``), otherwise undefined (NaN).
 
 Predictions on the same matrices (plan §3.3): the network of every seed with
@@ -127,7 +128,7 @@ def segre_matrices():
     T2[5:7, 5:7] = np.random.randn(2, 2)
     T2_star = H2 @ T2.T @ K2
 
-    # 8x8 products cast to d = 9 via Eq. (14), before the 9x9 perturbation
+    # 8x8 products cast to d = 9 via Eq. (5.1), before the 9x9 perturbation
     TstarT = np.zeros((9, 9))
     TstarT[:8, :8] = T2_star @ T2
     TTstar = np.zeros((9, 9))
@@ -280,7 +281,7 @@ def witness_check(S, J, A, K):
 
 def direct_upper_bound(A, K):
     """
-    Plan §3.1: U of Theorem 6 from the powers of A itself, with upper bounds
+    Plan §3.1: U of Theorem 3.2(i) from the powers of A itself, with upper bounds
         s_{p,j} = sigma_j(fl(A^p)) + c u nu^p ((p - 1) d^2 + d),
         nu = ||A||_2 (1 + c d u),
     (the "similarity" allowance of ``label_bounds`` with S = I, N = A),
@@ -315,7 +316,7 @@ def direct_upper_bound(A, K):
 def label_sample(A0, A, segre):
     """
     Labels of one test matrix: (structure_ok, kappa_hat, r, L, U), L = NaN
-    without witness. Raises if a witness exists and U < L (Theorem 6).
+    without witness. Raises if a witness exists and U < L (Theorem 3.2(i)).
     """
     d = A.shape[0]
     K = KAPPA_FACTOR * d
@@ -414,7 +415,7 @@ def read_taus(baseline_dir, d):
 # ----------------------------------------------------------------------------
 def metrics(df, methods):
     """
-    Metrics of one group of samples. Acc, Acc@+-1 and Cert. on the samples
+    Metrics of one group of samples. Acc, Acc@+-1 and Exact on the samples
     with a witness (L defined); witness rate and [m_hat <= U] on all.
     Returns a dict; network columns are averaged over the seeds, with std.
     """
@@ -475,7 +476,7 @@ def latex_table(df, methods):
         ]
         rows = [
             ("Witness", [pct(r["witness"]) for r in res]),
-            ("Cert.", [pct(r["cert"]) for r in res]),
+            ("Exact", [pct(r["cert"]) for r in res]),
             ("Acc: Network", [pct(r["acc_net"], r["acc_net_std"]) for r in res]),
             ("Acc: Rank of powers", [pct(r["acc_rank"]) for r in res]),
             ("Acc: Staircase", [pct(r["acc_stair"]) for r in res]),
@@ -505,7 +506,7 @@ def paper_table(summary):
     """
     Compact Table 6 for the main text, from the rows of ``summary``
     (``segre_metrics.csv``) over the whole eps range: one column per matrix
-    type; witness rate and Cert., then Acc (samples with a witness) and
+    type; witness rate and Exact, then Acc (samples with a witness) and
     [m_hat <= m_U] (all samples) per method. The largest Acc and
     [m_hat <= m_U] of every column are in bold.
     """
@@ -544,7 +545,7 @@ def paper_table(summary):
         "\\multicolumn{2}{l}{Witness for $\\lambda_1$} & "
         + " & ".join(pct(c["witness"]) for c in cols)
         + " \\\\",
-        "\\multicolumn{2}{l}{Cert.} & "
+        "\\multicolumn{2}{l}{Exact} & "
         + " & ".join(pct(c["cert"]) for c in cols)
         + " \\\\",
         "\\midrule",

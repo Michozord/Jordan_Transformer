@@ -6,7 +6,7 @@ Plan: ``plans/2026-10-11_small_campaign_positional_encoding.md``.
 Used to test changes cheaply before the full pipeline. The run name is
 derived from the network input settings of ``jordan.py``, so different
 settings can be compared on the same data, e.g.
-    JORDAN_INPUT=raw JORDAN_POWERS=single python -m jordan_transformer.experiment_small
+    JORDAN_INPUT=raw JORDAN_POWERS=double python -m jordan_transformer.experiment_small
 
 For every seed s the training sets are generated with numpy/random seeded
 with s, the model is built right after ``torch.manual_seed(s)`` and trained
@@ -121,7 +121,7 @@ def summarize():
                         "emd": metrics["Avg. EMD"][j],
                         "acc": metrics["Acc"][j],
                         "acc_pm1": metrics["Acc@$\\pm$1"][j],
-                        "cert": metrics["Cert."][j],
+                        "cert": metrics["Exact"][j],
                         "epochs": len(history),
                         "best_val_loss": history["val_loss"].min(),
                     }

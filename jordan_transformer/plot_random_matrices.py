@@ -1,6 +1,8 @@
 """
-Fig. 1: four 19 x 19 matrices near a nilpotent matrix, shown in asinh grayscale
-(plan 2026-12-08_figure1_random_matrices).
+Four 19 x 19 matrices near a nilpotent matrix, shown in asinh grayscale
+(plan 2026-12-08_figure1_random_matrices). This was Fig. 1 of earlier
+versions of the paper; it is not in the current version of the NLAA
+article (PDF of 2026-12-15), whose Fig. 1 is the model scheme.
 
 Each panel is A = W (J + eps E) W^{-1} with a nilpotent Jordan matrix J whose
 largest block has size 4, 8, 4, 1 for (a)-(d), ||E||_2 = 1, eps = 1e-5 and a
@@ -142,7 +144,7 @@ def plot(panels, path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Fig. 1: matrices as images.")
+    parser = argparse.ArgumentParser(description="Matrices as images.")
     parser.add_argument("--runs", nargs="*", default=[], help="seed dirs")
     parser.add_argument("--figures", default=FIGURES_DIR)
     args = parser.parse_args()
