@@ -11,8 +11,8 @@ the matrix A alone (plan ``plans/2026-10-24_baselines_and_final_experiments.md``
 
 The absolute tolerance tau is tuned per dimension d (and per baseline) on
 the validation set ``val_d{d}.npz`` (training noise law) for interval
-accuracy; ties go to the smallest tau. Padded test sets A_0 (+) 0 of size d_1
-use the tau tuned for d_1 (the dimension the model sees).
+accuracy; ties go to the smallest tau. Padded test sets A_0 (+) 0_{d_2} of size
+D = d_1 + d_2 use the tau tuned for D (the dimension the model sees).
 
 All computations are float64 NumPy on the CPU (DirectML has no float64; the
 work consists of many small SVDs), in ``WORKERS`` processes.
@@ -22,7 +22,7 @@ Outputs in ``--out`` (default ``RESULTS_DIR/baselines``):
                                   if it exists, so jobs per d can share --out),
     validation_curve_d{d}.csv     validation accuracy for every tau of the grid,
     results_{d}.csv               test predictions (0-based classes) with the
-    results_oplus_{d2}_{d1}.csv   label, eps, kappa(S) and rho(A) columns, in
+    results_oplus_{d1}_{D}.csv    label, eps, kappa(S) and rho(A) columns, in
                                   the row order of the test file.
 
 Run from the repository root, after ``make_data`` (kinds val, test, oplus):
@@ -219,7 +219,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dims", type=int, nargs="+", default=None)
     parser.add_argument(
-        "--pairs", nargs="*", default=None, help="d2:d1 (no value: no padded sets)"
+        "--pairs",
+        nargs="*",
+        default=None,
+        help="d1:D, D = d1 + d2 (no value: no padded sets)",
     )
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--workers", type=int, default=WORKERS)
@@ -237,7 +240,7 @@ def main():
     # One file per d, so that jobs for different dimensions can share --out;
     # an existing file is reused.
     taus = {}
-    for d in sorted(set(dims) | {d1 for _, d1 in pairs}):
+    for d in sorted(set(dims) | {D for _, D in pairs}):
         tau_path = os.path.join(args.out, f"tau_d{d}.csv")
         if os.path.exists(tau_path):
             row = pd.read_csv(tau_path).iloc[0]
@@ -271,16 +274,16 @@ def main():
 
     # ===== TESTS =====
     sets = [(d, d, f"results_{d}.csv") for d in dims] + [
-        (d2, d1, f"results_oplus_{d2}_{d1}.csv") for d2, d1 in pairs
+        (d1, D, f"results_oplus_{d1}_{D}.csv") for d1, D in pairs
     ]
-    for d, d1, name in sets:
+    for d, D, name in sets:
         out_path = os.path.join(args.out, name)
         if os.path.exists(out_path):
             print(f"{out_path} exists, skipped.")
             continue
         t0 = time.time()
-        test = load_raw(data_path("test", d, pad_to=d1))
-        tau_r, tau_s = taus[d1]
+        test = load_raw(data_path("test", d, pad_to=D))
+        tau_r, tau_s = taus[D]
         rank, stair = predict(
             test["A"], np.array([tau_r]), np.array([tau_s]), args.workers
         )

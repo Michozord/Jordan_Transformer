@@ -1,5 +1,5 @@
 """
-Tables of Sec. 4.1 from the CSV files of the tests (``test.py``,
+Tables 2-5, 8 and 9 (Sec. 5.1, 5.2, Appendix A) from the CSV files of the tests (``test.py``,
 ``train_and_test_additional_dimensions.py``, ``test_oplus.py``; one result
 directory per training seed) and of the baselines (``baselines.py``).
 Plans: 2026-10-12_certified_interval_targets §7 (metrics) and
@@ -7,11 +7,12 @@ Plans: 2026-10-12_certified_interval_targets §7 (metrics) and
 
 For every bin B of a quantity x (eps or rho) and the samples i in B, with
 the certified interval [L_i, U_i] = [m_gen, U] and the prediction m_hat
-(argmax q_hat for the network):
+(for the network the quantile rule, or the argmax of q_hat, see
+``--network-pred``):
     Avg. EMD = mean_i L_EMD(q_hat_i, q_i)          (network only),
     Acc      = mean_i [L_i <= m_hat_i <= U_i],
     Acc@+-1  = mean_i [dist(m_hat_i, [L_i, U_i]) <= 1],
-    Cert.    = mean_i [L_i = U_i]   (describes the data, not the method),
+    Exact    = mean_i [L_i = U_i]   (describes the data, not the method),
 with dist(m, [L, U]) = max(L - m, m - U, 0). Network metrics are averaged
 over the seeds (std over seeds with ddof = 1 in separate tables); the
 baselines are deterministic. Acc@+-1 is reported for the two largest bins
@@ -25,8 +26,10 @@ prints them:
     table2_eps.tex, table2_eps_std.tex       network vs eps (Table 2),
     table3_rho.tex, table3_rho_std.tex       network vs rho(A) (Table 3),
     table4_oplus.tex, table4_oplus_std.tex   network on A_0 (+) 0 (Table 4),
+    (Table 5 is a subset of the columns of compare_eps_acc.tex;
+    table{2,3}_*_appendix.tex are Tables 8 and 9)
     table{2,3,4}_*_main.tex                  Acc, Acc@+-1 (mean +- std over the
-                                             seeds) and Cert. in percent for the
+                                             seeds) and Exact in percent for the
                                              columns ``--main-dims`` (main text),
     table{2,3}_*_appendix.tex                all metrics (mean +- std) for all
                                              columns, two tabulars (appendix),
@@ -77,7 +80,7 @@ RHO_BINS = [
 QUANTITIES = {"eps": ("E_norm", "$\\varepsilon$"), "rho": ("rad", "$\\rho(A)$")}
 
 ACC1 = "Acc@$\\pm$1"
-NETWORK_METRICS = ["Avg. EMD", "Acc", ACC1, "Cert."]
+NETWORK_METRICS = ["Avg. EMD", "Acc", ACC1, "Exact"]
 # Method label -> prediction column of the baseline CSVs; the network column
 # is chosen by --network-pred.
 METHODS = {
@@ -116,7 +119,7 @@ def bin_metrics(df, column, bins, pred="pred_class"):
         )
         metrics["Acc"].append(np.nan if empty else np.mean(dist == 0))
         metrics[ACC1].append(np.nan if empty else np.mean(dist <= 1))
-        metrics["Cert."].append(
+        metrics["Exact"].append(
             np.nan if empty else np.mean(b["lower_class"] == b["upper_class"])
         )
     return metrics
@@ -187,7 +190,7 @@ def network_table(
     entry of ``results`` (list of dicts metric -> values). Acc@+-1 is shown
     for the two largest bins only, or for all bins with ``all_acc1``. With
     ``stds`` (same structure as ``results``) the cells are 'mean +- std' in
-    percent (``fmt_pm``; Avg. EMD unscaled, ``fmt_pm_raw``); Cert.
+    percent (``fmt_pm``; Avg. EMD unscaled, ``fmt_pm_raw``); Exact
     describes the test set, which is the same for all seeds, so it is shown
     without a std.
     """
@@ -204,7 +207,7 @@ def network_table(
         for i in rows:
             if stds is None:
                 cells = [fmt(r[metric][i]) for r in results]
-            elif metric == "Cert.":
+            elif metric == "Exact":
                 cells = [fmt_pm(r[metric][i]) for r in results]
             elif metric == "Avg. EMD":
                 cells = [
@@ -281,7 +284,7 @@ def dimension_header(d, phase1_dims):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LaTeX tables of Sec. 4.1.")
+    parser = argparse.ArgumentParser(description="LaTeX tables of Sec. 5.")
     parser.add_argument("--runs", nargs="+", default=[RESULTS_DIR])
     parser.add_argument("--baselines", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--dims", type=int, nargs="+", default=TABLE_DIMENSIONS)
@@ -292,7 +295,7 @@ def main():
         default=MAIN_DIMENSIONS,
         help="columns of the mean +- std tables *_main.tex (main text)",
     )
-    parser.add_argument("--pairs", nargs="+", default=None, help="d2:d1")
+    parser.add_argument("--pairs", nargs="+", default=None, help="d1:D, D = d1 + d2")
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "tables"))
     parser.add_argument(
         "--network-pred", default="pred_alpha", choices=["pred_alpha", "pred_class"]
@@ -324,8 +327,8 @@ def main():
             for d in args.dims
         ],
         "oplus": [
-            (f"results_oplus_{d2}_{d1}.csv", f"$d_2={d2}$, $d_1={d1}$")
-            for d2, d1 in pairs
+            (f"results_oplus_{d1}_{D}.csv", f"$d_1={d1}$, $d_2={D - d1}$")
+            for d1, D in pairs
         ],
     }
     loaded = {}  # CSV name -> (network frames over seeds, baseline frame)
@@ -450,7 +453,7 @@ def main():
 
     # ===== Tuned quantile levels of the network (plan 2026-10-24 §8.2) =====
     rows = []
-    for d in sorted(set(args.dims) | {d1 for _, d1 in pairs}):
+    for d in sorted(set(args.dims) | {D for _, D in pairs}):
         frames = [
             load_csv(os.path.join(results_dir(run), f"alpha_d{d}.csv"))
             for run in args.runs

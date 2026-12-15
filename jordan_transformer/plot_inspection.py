@@ -1,16 +1,17 @@
 """
-Fig. 5: inspection of the model for d = 15.
+Fig. 4 (Sec. 6): inspection of the model for d = 15.
 
 For every generator block size m_gen and two perturbation magnitudes eps,
-averages over ``NUM_SAMPLES`` matrices of the form (10) (generated as the
+averages over ``NUM_SAMPLES`` matrices of the form (4.1) (generated as the
 test sets, with fixed eps)
   (a)-(b) the norms ||y_k|| of the encoder outputs (before the LayerNorm),
   (c)-(d) the importance of every token y_k: the average attention weight it
           receives (see ``token_importance``).
 
 Loads ``--checkpoint`` (default ``EXTENDED_CHECKPOINT``) and saves
-``j8_attention.pdf`` to ``--figures`` (default ``FIGURES_DIR``). Set
-``JORDAN_POWERS`` as in the training of the checkpoint.
+``j8_attention.pdf`` to ``--figures`` (default ``FIGURES_DIR``). The powers
+are always computed in float64 and rounded to float32, as in the final runs
+(``JORDAN_POWERS`` is not used here).
 
 Run from the repository root:
     python -m jordan_transformer.plot_inspection --checkpoint path/to/model.pth
@@ -57,7 +58,7 @@ def token_importance(all_attentions):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Fig. 5: model inspection.")
+    parser = argparse.ArgumentParser(description="Fig. 4: model inspection.")
     parser.add_argument("--checkpoint", default=EXTENDED_CHECKPOINT)
     parser.add_argument("--figures", default=FIGURES_DIR)
     args = parser.parse_args()
@@ -72,7 +73,7 @@ def main():
     plot_data = {}
     for eps in EPSILONS:
         # Same distribution as the test sets with a fixed eps: A = S (J + eps E) S^-1
-        # with kappa(S) < 200 d (Sec. 3.1).
+        # with kappa(S) < 200 d (Sec. 4.1).
         data = generate_dataset(D, NUM_SAMPLES, eps_range=(eps, eps), no_eps_rate=0)
         inputs = torch.as_tensor(data["inputs"], dtype=torch.float64)
         enc_rows = []

@@ -1,5 +1,5 @@
 """
-In-distribution test (Sec. 4.1) of the Phase 1 model on the dimensions
+In-distribution test (Sec. 5.1) of the Phase 1 model on the dimensions
 ``--dims`` (default ``PHASE1_DIMENSIONS``).
 
 Loads ``BASE_CHECKPOINT`` (or ``EXTENDED_CHECKPOINT`` with ``--checkpoint

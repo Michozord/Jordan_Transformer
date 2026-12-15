@@ -2,8 +2,9 @@
 Jordan Transformer: data generation, model, training and evaluation.
 
 Implements the method of the paper "An Encoder-Transformer Architecture for
-Recognition of the Jordan Structure of a Matrix" (``latex/bit_article.pdf``).
-Equation and section numbers in the docstrings refer to that paper.
+Recognition of the Jordan Structure of a Matrix" (``latex/nlaa_article.tex``).
+Equation, section, table and figure numbers in the docstrings refer to that
+paper.
 
 All scripts of this package are run from the repository root, e.g.
 ``python -m jordan_transformer.train_from_scratch``, so the paths below are
@@ -29,7 +30,7 @@ CHECKPOINT_DIR = os.path.join(OUTPUT_DIR, "checkpoints")
 RESULTS_DIR = os.path.join(OUTPUT_DIR, "results")
 FIGURES_DIR = "latex/images"
 
-# Phase 1: Encoders, Heads and Transformer trained together (Sec. 3.3).
+# Phase 1: Encoders, Heads and Transformer trained together (Sec. 4.3).
 BASE_CHECKPOINT = os.path.join(CHECKPOINT_DIR, "model_jordan.pth")
 # Phase 2: additional Encoders and Heads trained with a frozen Transformer.
 EXTENDED_CHECKPOINT = os.path.join(CHECKPOINT_DIR, "model_jordan_modified.pth")
@@ -42,27 +43,37 @@ DATA_DIR = os.environ.get("JORDAN_DATA_DIR", os.path.join("jordan_transformer", 
 # the Phase 2 extension beyond all Phase 1 dimensions (plan 2026-10-24, §4, §8.1).
 PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28, 50]
 PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7, 64]
-# Padded test sets A_0 (+) 0, Eq. (14): (d_2, d_1) = (dim of A_0, dim seen by the model)
+# Padded test sets A = A_0 (+) 0_{d_2}, Eq. (5.1), Table 4: pairs (d_1, d_1 + d_2) =
+# (dimension of A_0, dimension D seen by the model).
 OPLUS_DIMENSIONS = [(16, 19), (27, 28), (29, 33)]
 
-KAPPA_FACTOR = 200  # kappa_max = 200 d, constraint on kappa(S) in Eq. (1)
-EPS_MAX = 0.1  # eps_max of Eq. (1): fitting tolerance, also the largest noise
+KAPPA_FACTOR = 200  # kappa_max = 200 d of Eq. (2.3), bound on kappa(S) in (2.2)
+EPS_MAX = 0.1  # eps_max of Eq. (2.3): fitting tolerance, also the largest noise
 
-# Noise laws of ``sample_eps``: (eps_range, no_eps_rate). Training (Sec. 3.3)
-# and test (Sec. 4.1) sets differ only in eps_min.
+# Noise laws of ``sample_eps``: (eps_range, no_eps_rate). Training (Sec. 4.3)
+# and test (Sec. 5.1) sets differ only in eps_min.
 TRAIN_NOISE = ((1e-16, EPS_MAX), 0.1)
 TEST_NOISE = ((1e-8, EPS_MAX), 0.1)
 
 # Network input (plan 2026-10-17_certified_algorithm_and_hybrid, §7-§8.3):
 # JORDAN_INPUT = "schur": powers of the real Schur form T of A (default);
 #                "raw":   powers of A itself.
-# JORDAN_POWERS = "single": powers computed in float32 on the device (default);
-#                 "double": powers computed in float64 (on the device if it is
-#                 CUDA, otherwise on the CPU), then rounded to float32.
-# Defaults chosen by the small campaign of 2026-10-17 (d = 4, 8, 2 seeds):
-# Schur input clearly better than raw at d = 8; single = double precision.
+# JORDAN_POWERS = "double": powers computed in float64 (on the device if it is
+#                 CUDA, otherwise on the CPU), then rounded to float32
+#                 (default, Sec. 4.2 of the paper);
+#                 "single": powers computed in float32 on the device.
+# The Schur input was chosen by the small campaign of 2026-10-17 (clearly
+# better than raw at d = 8). float32 powers lose the eps-level signal at the
+# first vanishing power for eps <~ 1e-6 (relative error 5-30 % at d >= 35;
+# plan 2026-10-24_results_final, §2), so all final runs use float64 powers.
 NETWORK_INPUT = os.environ.get("JORDAN_INPUT", "schur")
-POWERS_PRECISION = os.environ.get("JORDAN_POWERS", "single")
+POWERS_PRECISION = os.environ.get("JORDAN_POWERS", "double")
+if NETWORK_INPUT not in ("schur", "raw"):
+    raise ValueError(f"JORDAN_INPUT must be 'schur' or 'raw', not {NETWORK_INPUT!r}.")
+if POWERS_PRECISION not in ("single", "double"):
+    raise ValueError(
+        f"JORDAN_POWERS must be 'single' or 'double', not {POWERS_PRECISION!r}."
+    )
 
 # Processes for the data generation (``make_data.py``) and the baselines
 # (``baselines.py``) (JORDAN_WORKERS; default: all CPUs but two).
@@ -74,7 +85,7 @@ ROUNDING_SAFETY = 10  # safety factor on the first-order rounding bounds
 
 
 # ----------------------------------------------------------------------------
-# Data generation (Sec. 3.1)
+# Data generation (Sec. 4.1)
 # ----------------------------------------------------------------------------
 def get_superdiagonal(max_block_size, d):
     """
@@ -131,7 +142,7 @@ def get_superdiagonal(max_block_size, d):
 def sample_similarity(d):
     """
     Sample S with i.i.d. N(0, 1) entries, conditioned on
-    kappa_2(S) < KAPPA_FACTOR * d (rejection sampling, Sec. 3.1).
+    kappa_2(S) < KAPPA_FACTOR * d (rejection sampling, Sec. 4.1).
     """
     while True:
         S = np.random.randn(d, d)
@@ -141,7 +152,7 @@ def sample_similarity(d):
 
 def generate_matrix(d, max_block_size, eps):
     """
-    Generate A = S (J + eps E) S^{-1}, Eq. (10).
+    Generate A = S (J + eps E) S^{-1}, Eq. (4.1).
 
     J is a nilpotent Jordan matrix with largest block ``max_block_size``
     (see ``get_superdiagonal``), E is a Ginibre matrix normalised to
@@ -172,7 +183,7 @@ def generate_matrix(d, max_block_size, eps):
 
 def sample_eps(eps_range, no_eps_rate):
     """
-    Spike-and-log-uniform perturbation magnitude (Sec. 3.3): eps = 0 with
+    Spike-and-log-uniform perturbation magnitude (Sec. 4.3): eps = 0 with
     probability ``no_eps_rate``, otherwise log(eps) ~ U(log eps_min, log eps_max).
     """
     if np.random.uniform(0, 1) < no_eps_rate:
@@ -256,8 +267,9 @@ def predict_logits(model, D, X, device, batch_size=256):
 
 def exclusion_upper_bound(s, D, eps_tol, K):
     """
-    Upper bound U on the largest attainable block from singular-value bounds
-    (plan 2026-10-12_certified_interval_targets, §2).
+    Upper bound U on the largest attainable block from singular-value bounds:
+    condition (3.1) of Theorem 3.2(i) (plan
+    2026-10-12_certified_interval_targets, §2).
 
     A block >= k is excluded if for some p in 1..min(P, k-1)
         K * s[p-1, k-p-1] < 1 - beta_p,   beta_p = (1 + eps_tol)^p - 1,
@@ -272,8 +284,8 @@ def exclusion_upper_bound(s, D, eps_tol, K):
         s: np.ndarray (P, D), s[p-1, j-1] >= sigma_j(A^p), nonincreasing in j;
             P is the largest p <= D-1 with beta_p < 1.
         D: matrix dimension (number of classes).
-        eps_tol: fitting tolerance eps of Eq. (1).
-        K: conditioning bound kappa_max of Eq. (1).
+        eps_tol: fitting tolerance eps_max of Eq. (2.2).
+        K: conditioning bound kappa_max of Eq. (2.2).
 
     Returns:
         int U in {1, ..., D}.
@@ -293,27 +305,32 @@ def exclusion_upper_bound(s, D, eps_tol, K):
 def label_bounds(S, N, J, m_gen, D, eps_tol=EPS_MAX):
     """
     Certified bounds L <= m_*(A; eps_tol, K) <= U on the largest attainable
-    Jordan block of Eq. (1) for A = S N S^{-1} (padded to A (+) 0 of size D
+    Jordan block of Problem 2.1 for A = S N S^{-1} (padded to A (+) 0 of size D
     if D > d), with K = KAPPA_FACTOR * D
     (plan 2026-10-12_certified_interval_targets, §1-§4).
 
-    L = m_gen is proved by the witness (S, J): S^{-1} A S - J = N - J; it is
+    L = m_L = m_gen is proved by the witness (S, J) of Theorem 3.1(i):
+    S^{-1} A S - J = N - J; it is
     accepted if kappa(S) <= K and ||N - J||_2 <= eps_tol, both checked with
     rounding allowances. For D > d the witness is S (+) c I with
     c in [sigma_min(S), sigma_max(S)], which has the same condition number.
 
-    U comes from the exclusion test (``exclusion_upper_bound``) with upper
-    bounds s_{p,j} >= sigma_j(A^p), the smaller of
+    U comes from the exclusion test (``exclusion_upper_bound``), i.e. from
+    condition (3.1) of Theorem 3.2(i), evaluated with rigorous upper
+    bounds s_{p,j} >= sigma_j(A^p) that account for rounding errors, the
+    smaller of
       - direct:     SVD of S N^p S^{-1} plus the allowance tau_dir_p,
       - similarity: kappa(S) * (SVD of N^p plus the allowance tau_N_p).
     A^p is never formed from the observed A, whose powers have large rounding
-    errors. All computations are float64 (CPU).
+    errors. Since s_{p,j} >= sigma_j(A^p), U >= m_U of Theorem 3.2(i); the
+    two differ only where the allowances matter (about 1-2 % of the samples
+    at d = 50, none at d <= 28). All computations are float64 (CPU).
 
     Parameters:
         S, N, J: np.ndarray (d, d) returned by ``generate_matrix``.
         m_gen: largest block of J (the generator label).
         D: dimension seen by the model, D >= d.
-        eps_tol: fitting tolerance eps of Eq. (1).
+        eps_tol: fitting tolerance eps_max of Eq. (2.2).
 
     Returns:
         (L, U) with 1 <= L <= U <= D, or None if the witness check fails
@@ -384,7 +401,7 @@ def label_bounds(S, N, J, m_gen, D, eps_tol=EPS_MAX):
 
 def interval_target(L, U, D):
     """
-    Uniform target on the certified interval [L, U] (plan
+    Uniform target (4.2) on the certified interval [L, U] (plan
     2026-10-12_certified_interval_targets, §5):
         q_i = 1{L <= i <= U} / (U - L + 1),   i = 1, ..., D.
     One-hot at L if L = U.
@@ -418,13 +435,13 @@ def generate_matrices(
     verbose=True,
 ):
     """
-    Generate ``matrices_per_class`` matrices of the form (10) for every
+    Generate ``matrices_per_class`` matrices of the form (4.1) for every
     generator block size m = 1, ..., d, with their labels
     (plan 2026-10-24_baselines_and_final_experiments, §3.1).
 
     Each matrix:
       1. eps ~ ``sample_eps(eps_range, no_eps_rate)``, A from ``generate_matrix``;
-      2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (14);
+      2. optionally A <- A (+) 0 of size ``pad_to`` x ``pad_to``, Eq. (5.1);
       3. labels L = m_gen <= m_* <= U (``label_bounds``); matrices whose
          witness check fails (possible only for eps within rounding of
          EPS_MAX) are rejected and resampled.
@@ -435,10 +452,10 @@ def generate_matrices(
     A fixed eps is obtained with ``eps_range=(eps, eps)``, ``no_eps_rate=0``.
 
     Parameters:
-        d: dimension of the generated matrices (d_2 in Eq. (14)).
+        d: dimension of the generated matrices (d_1 in Eq. (5.1)).
         eps_range: range of the noise magnitude; eps_range[1] <= EPS_MAX is
             required for the witness of the lower bound.
-        pad_to: dimension d_1 >= d seen by the model, or None (= d).
+        pad_to: dimension d_1 + d_2 >= d seen by the model, or None (= d).
 
     Returns:
         dict of np.ndarray (N = d * matrices_per_class, D = pad_to or d),
@@ -469,7 +486,7 @@ def generate_matrices(
             # rho-normalisation is disabled. Dividing by rho replaces J by
             # J / rho, which is not a Jordan matrix (superdiagonal 1 / rho);
             # writing J / rho = D J D^{-1}, D = diag(rho^i), the constraint
-            # kappa(S) <= 200 d of Eq. (1) would only hold up to a factor
+            # kappa(S) <= 200 d of Eq. (2.2) would only hold up to a factor
             # rho^(d-1). Without it, rho(A) <= ||J|| + eps <= 1 + eps_max.
             if D > d:
                 M = np.zeros((D, D))
@@ -567,7 +584,7 @@ def load_dataset(path):
 
 
 # ----------------------------------------------------------------------------
-# Model (Sec. 3.2, Fig. 3, Table 1)
+# Model (Sec. 4.2, Fig. 1, Table 1)
 # ----------------------------------------------------------------------------
 class MatrixEncoder(nn.Module):
     """Dimension-specific encoder E_d: R^{d^2 + 1} -> R^{d_latent}; MLP with
@@ -647,7 +664,7 @@ class JordanTransformer(nn.Module):
 
 class JordanNet(nn.Module):
     """
-    Full model (Fig. 3): per-dimension encoders E_d, a shared LayerNorm,
+    Full model (Fig. 1): per-dimension encoders E_d, a shared LayerNorm,
     the shared Transformer, mean pooling and per-dimension heads C_d.
 
     Note: ``train_jordan_net`` never optimises ``self.norm``, so its affine
@@ -746,12 +763,12 @@ def load_model(path, dimensions=None, device="cpu"):
 
 
 # ----------------------------------------------------------------------------
-# Training (Sec. 3.3)
+# Training (Sec. 4.3)
 # ----------------------------------------------------------------------------
 def emd_loss(logits, target_dist, reduction="mean"):
     """
-    Squared Earth Mover's Distance between q_hat = softmax(logits) and the
-    target q over the ordered classes (plan
+    Squared Earth Mover's Distance (Sec. 4.3) between q_hat =
+    softmax(logits) and the target q over the ordered classes (plan
     2026-10-12_certified_interval_targets, §6):
         L_EMD = sum_k (F_hat_k - F_k)^2,
     with the CDFs F_hat_k = sum_{i<=k} q_hat_i and F_k = sum_{i<=k} q_i.
@@ -917,7 +934,7 @@ def train_jordan_net(
 
 
 # ----------------------------------------------------------------------------
-# Evaluation (Sec. 4.1)
+# Evaluation (Sec. 5)
 # ----------------------------------------------------------------------------
 RESULT_COLUMNS = [
     "lower_class",
@@ -960,7 +977,7 @@ def tuned_alpha(model, D, device):
     alpha* of plan §8.2 for the model dimension D: the smallest alpha of
     ``ALPHA_GRID`` with the largest interval accuracy on the validation set
     ``val_d{D}.npz``. Read from ``RESULTS_DIR/alpha_d{D}.csv`` if it exists
-    (so padded tests reuse the alpha of d_1), otherwise tuned and written
+    (so padded tests reuse the alpha of the model dimension d_1 + d_2), otherwise tuned and written
     there together with the validation curve and the argmax accuracy.
 
     Returns:

@@ -1,5 +1,5 @@
 """
-Phase 1 training (Sec. 3.3): Encoders E_d, Heads C_d and the Transformer are
+Phase 1 training (Sec. 4.3): Encoders E_d, Heads C_d and the Transformer are
 trained together on the dimensions ``--dims`` (default ``PHASE1_DIMENSIONS``).
 
 Reads the training sets ``train_s{seed}_d{d}.npz`` of ``make_data.py``

@@ -1,7 +1,7 @@
 """
-Phase 2 (Sec. 3.3): train Encoders and Heads for the dimensions ``--dims``
+Phase 2 (Sec. 4.3): train Encoders and Heads for the dimensions ``--dims``
 (default ``PHASE2_DIMENSIONS``) with the Transformer of the Phase 1 model
-frozen, then test them (Sec. 4.1) with the quantile rule of plan
+frozen, then test them (Sec. 5.1) with the quantile rule of plan
 2026-10-24 §8.2 (alpha* tuned on the validation sets).
 
 Reads the training sets ``train_s{seed}_d{d}.npz`` and the test sets

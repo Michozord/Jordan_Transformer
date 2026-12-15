@@ -1,5 +1,5 @@
 """
-Fig. 4: interval accuracy (Acc) and Acc@+-1 of the network and of the two
+Interval accuracy (Acc) and Acc@+-1 of the network and of the two
 classical baselines (``baselines.py``: rank of the powers, staircase) for
 d = 28, as a function of (a) eps and (b) rho(A). All methods are evaluated
 on the same test matrices (plan 2026-10-24_baselines_and_final_experiments,
@@ -8,6 +8,9 @@ on the same test matrices (plan 2026-10-24_baselines_and_final_experiments,
 Reads ``results_{d}.csv`` (``--d``, default 28) from every directory of
 ``--runs`` and from ``--baselines`` and saves ``j8_naive_a.pdf`` and
 ``j8_naive_b.pdf`` to ``--figures`` (default ``FIGURES_DIR``).
+
+This figure was in an earlier version of the paper; it is not in the NLAA
+article, whose Fig. 3 is made by ``plot_block_size.py --paper --set fig``.
 
 Run from the repository root:
     python -m jordan_transformer.plot_baseline --runs runs/seed0 runs/seed1 \\
@@ -67,7 +70,7 @@ def binned_accuracy(frames, pred, metric, bins):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Fig. 4.")
+    parser = argparse.ArgumentParser(description="Acc vs eps and rho(A).")
     parser.add_argument("--runs", nargs="+", default=[RESULTS_DIR])
     parser.add_argument("--baselines", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--d", type=int, default=28)
