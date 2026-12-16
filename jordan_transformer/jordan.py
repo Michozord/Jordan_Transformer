@@ -43,9 +43,10 @@ DATA_DIR = os.environ.get("JORDAN_DATA_DIR", os.path.join("jordan_transformer", 
 # the Phase 2 extension beyond all Phase 1 dimensions (plan 2026-10-24, §4, §8.1).
 PHASE1_DIMENSIONS = [4, 6, 9, 12, 15, 28, 50]
 PHASE2_DIMENSIONS = [35, 33, 25, 23, 19, 13, 7, 64]
-# Padded test sets A = A_0 (+) 0_{d_2}, Eq. (5.1), Table 4: pairs (d_1, d_1 + d_2) =
-# (dimension of A_0, dimension D seen by the model).
-OPLUS_DIMENSIONS = [(16, 19), (27, 28), (29, 33)]
+# Padded test sets A = A_0 (+) 0_{d_2}, Eq. (5.1), Table 4: pairs (d_1, d_2), d_1 the
+# dimension of A_0 and d_2 the number of zero rows/columns; the model sees the
+# dimension D = d_1 + d_2. File names use (d_1, D), see ``data_path``.
+OPLUS_DIMENSIONS = [(16, 3), (27, 1), (29, 4)]
 
 KAPPA_FACTOR = 200  # kappa_max = 200 d of Eq. (2.3), bound on kappa(S) in (2.2)
 EPS_MAX = 0.1  # eps_max of Eq. (2.3): fitting tolerance, also the largest noise
@@ -559,6 +560,25 @@ def generate_dataset(
     )
 
 
+def padded_pairs(strings=None):
+    """
+    Padded test sets of Eq. (5.1) as pairs (d_1, d_2): parsed from
+    command-line strings "d1:d2", or ``OPLUS_DIMENSIONS`` if ``strings`` is
+    None.
+
+    Returns:
+        list of (int d_1, int d_2); the model dimension is d_1 + d_2.
+    """
+    if strings is None:
+        return list(OPLUS_DIMENSIONS)
+    pairs = [tuple(int(x) for x in s.split(":")) for s in strings]
+    if any(len(p) != 2 or p[0] < 1 or p[1] < 1 for p in pairs):
+        raise ValueError(
+            f"Padded sets must be given as d1:d2 with d1, d2 >= 1: {strings}"
+        )
+    return pairs
+
+
 def data_path(kind, d, seed=None, pad_to=None):
     """
     File of a data set written by ``make_data.py`` (plan
@@ -977,8 +997,9 @@ def tuned_alpha(model, D, device):
     alpha* of plan §8.2 for the model dimension D: the smallest alpha of
     ``ALPHA_GRID`` with the largest interval accuracy on the validation set
     ``val_d{D}.npz``. Read from ``RESULTS_DIR/alpha_d{D}.csv`` if it exists
-    (so padded tests reuse the alpha of the model dimension d_1 + d_2), otherwise tuned and written
-    there together with the validation curve and the argmax accuracy.
+    (so padded tests reuse the alpha of the model dimension d_1 + d_2),
+    otherwise tuned and written there together with the validation curve
+    and the argmax accuracy.
 
     Returns:
         float alpha*.

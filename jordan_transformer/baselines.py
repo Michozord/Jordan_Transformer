@@ -39,13 +39,13 @@ import pandas as pd
 import scipy.linalg
 
 from jordan_transformer.jordan import (
-    OPLUS_DIMENSIONS,
     PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
     RESULTS_DIR,
     WORKERS,
     _map,
     data_path,
+    padded_pairs,
 )
 
 # Grid G of plan §3.4: tau = 10^(-12 + 0.25 i), i = 0..52.
@@ -222,25 +222,21 @@ def main():
         "--pairs",
         nargs="*",
         default=None,
-        help="d1:D, D = d1 + d2 (no value: no padded sets)",
+        help="padded sets as d1:d2, Eq. (5.1) (no value: no padded sets)",
     )
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "baselines"))
     parser.add_argument("--workers", type=int, default=WORKERS)
     args = parser.parse_args()
 
     dims = PHASE1_DIMENSIONS + PHASE2_DIMENSIONS if args.dims is None else args.dims
-    pairs = (
-        OPLUS_DIMENSIONS
-        if args.pairs is None
-        else [tuple(int(x) for x in p.split(":")) for p in args.pairs]
-    )
+    pairs = padded_pairs(args.pairs)
     os.makedirs(args.out, exist_ok=True)
 
     # ===== TUNING (validation sets) =====
     # One file per d, so that jobs for different dimensions can share --out;
     # an existing file is reused.
     taus = {}
-    for d in sorted(set(dims) | {D for _, D in pairs}):
+    for d in sorted(set(dims) | {d1 + d2 for d1, d2 in pairs}):
         tau_path = os.path.join(args.out, f"tau_d{d}.csv")
         if os.path.exists(tau_path):
             row = pd.read_csv(tau_path).iloc[0]
@@ -274,7 +270,7 @@ def main():
 
     # ===== TESTS =====
     sets = [(d, d, f"results_{d}.csv") for d in dims] + [
-        (d1, D, f"results_oplus_{d1}_{D}.csv") for d1, D in pairs
+        (d1, d1 + d2, f"results_oplus_{d1}_{d1 + d2}.csv") for d1, d2 in pairs
     ]
     for d, D, name in sets:
         out_path = os.path.join(args.out, name)

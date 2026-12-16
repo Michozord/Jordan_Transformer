@@ -8,7 +8,7 @@ Loads ``EXTENDED_CHECKPOINT``, reads the padded test sets
 
 Run from the repository root:
     python -m jordan_transformer.test_oplus
-    python -m jordan_transformer.test_oplus --pairs 5:7
+    python -m jordan_transformer.test_oplus --pairs 5:2
 """
 
 import argparse
@@ -17,12 +17,12 @@ import os
 from jordanutils import get_device
 from jordan_transformer.jordan import (
     EXTENDED_CHECKPOINT,
-    OPLUS_DIMENSIONS,
     RESULTS_DIR,
     data_path,
     evaluate,
     load_dataset,
     load_model,
+    padded_pairs,
     save_results,
     tuned_alpha,
 )
@@ -30,18 +30,17 @@ from jordan_transformer.jordan import (
 
 def main():
     parser = argparse.ArgumentParser(description="Tests on padded matrices.")
-    parser.add_argument("--pairs", nargs="+", default=None, help="d1:D, D = d1 + d2")
-    args = parser.parse_args()
-    pairs = (
-        [tuple(int(x) for x in p.split(":")) for p in args.pairs]
-        if args.pairs
-        else OPLUS_DIMENSIONS
+    parser.add_argument(
+        "--pairs", nargs="+", default=None, help="padded sets as d1:d2, Eq. (5.1)"
     )
+    args = parser.parse_args()
+    pairs = padded_pairs(args.pairs)
 
     device = get_device()
     model = load_model(EXTENDED_CHECKPOINT, device=device)
-    for d1, D in pairs:
-        print(f"Testing d1={d1}, d2={D - d1}")
+    for d1, d2 in pairs:
+        D = d1 + d2  # dimension seen by the model
+        print(f"Testing d1={d1}, d2={d2}")
         # The model sees dimension D, so the alpha* of D is used (plan §8.2).
         alpha = tuned_alpha(model, D, device)
         data = load_dataset(data_path("test", d1, pad_to=D))

@@ -52,7 +52,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from jordan_transformer.jordan import OPLUS_DIMENSIONS, PHASE1_DIMENSIONS, RESULTS_DIR
+from jordan_transformer.jordan import PHASE1_DIMENSIONS, RESULTS_DIR, padded_pairs
 
 # Columns of Tables 2 and 3; dimensions marked with \dagger were used to train
 # the Transformer.
@@ -295,7 +295,9 @@ def main():
         default=MAIN_DIMENSIONS,
         help="columns of the mean +- std tables *_main.tex (main text)",
     )
-    parser.add_argument("--pairs", nargs="+", default=None, help="d1:D, D = d1 + d2")
+    parser.add_argument(
+        "--pairs", nargs="+", default=None, help="padded sets as d1:d2, Eq. (5.1)"
+    )
     parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "tables"))
     parser.add_argument(
         "--network-pred", default="pred_alpha", choices=["pred_alpha", "pred_class"]
@@ -308,11 +310,7 @@ def main():
         help="dimensions marked with a dagger (Phase 1 of the runs)",
     )
     args = parser.parse_args()
-    pairs = (
-        [tuple(int(x) for x in p.split(":")) for p in args.pairs]
-        if args.pairs
-        else OPLUS_DIMENSIONS
-    )
+    pairs = padded_pairs(args.pairs)
     os.makedirs(args.out, exist_ok=True)
 
     def write(name, text):
@@ -327,8 +325,8 @@ def main():
             for d in args.dims
         ],
         "oplus": [
-            (f"results_oplus_{d1}_{D}.csv", f"$d_1={d1}$, $d_2={D - d1}$")
-            for d1, D in pairs
+            (f"results_oplus_{d1}_{d1 + d2}.csv", f"$d_1={d1}$, $d_2={d2}$")
+            for d1, d2 in pairs
         ],
     }
     loaded = {}  # CSV name -> (network frames over seeds, baseline frame)
@@ -453,7 +451,7 @@ def main():
 
     # ===== Tuned quantile levels of the network (plan 2026-10-24 §8.2) =====
     rows = []
-    for d in sorted(set(args.dims) | {D for _, D in pairs}):
+    for d in sorted(set(args.dims) | {d1 + d2 for d1, d2 in pairs}):
         frames = [
             load_csv(os.path.join(results_dir(run), f"alpha_d{d}.csv"))
             for run in args.runs
