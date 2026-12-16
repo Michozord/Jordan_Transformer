@@ -80,7 +80,7 @@ def main():
         att_rows = []
 
         for max_block_size in range(1, D + 1):
-            # Grouped by the generator block m_true = m_gen (not by the label).
+            # Grouped by the generator block m_L = m_gen (the lower label).
             features = power_features(inputs[data["m_gen"] == max_block_size])
             with torch.no_grad():
                 _, att_weights, enc_outputs = model(D, features, return_attention=True)
@@ -134,7 +134,8 @@ def main():
     for ax, title in zip(axes.flat, ["(a)", "(b)", "(c)", "(d)"]):
         ax.set_title(title)
         ax.set_xlabel(r"$k$")
-        ax.set_ylabel(r"$m_{\mathrm{gen}}$")
+        # m_L = m_gen, the lower bound of Sec. 4.1 (notation of the paper).
+        ax.set_ylabel(r"$m_L$")
         ax.set_xticks([])
         ax.set_yticks([])
 
