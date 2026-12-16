@@ -67,9 +67,12 @@ vanishing power for small ε.
    `compare_eps_acc.tex`), Tables 8–9 (`table{2,3}_*_appendix.tex`), and the
    tuned τ* and α*.
 
-Padded sets (Eq. (5.1), Table 4) are given as pairs `d1:D` with d1 the
-dimension of A_0 and D = d1 + d2 the dimension the model sees, e.g. `16:19`
-for d1 = 16, d2 = 3. The default pairs are `OPLUS_DIMENSIONS` in `jordan.py`.
+Padded sets A = A_0 ⊕ 0 (Eq. (5.1), Table 4) are given as pairs `d1:d2`,
+as in the paper: d1 is the dimension of A_0 and d2 the number of zero rows and
+columns, e.g. `--pairs 16:3`. The model sees the dimension D = d1 + d2, which
+is also used in the file names (`test_d{d1}_pad{D}.npz`,
+`results_oplus_{d1}_{D}.csv`). The default pairs are `OPLUS_DIMENSIONS` in
+`jordan.py`: (16, 3), (27, 1), (29, 4).
 
 ### Fig. 3 (accuracy against the block size m, d = 50)
 

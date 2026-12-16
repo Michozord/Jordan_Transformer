@@ -10,7 +10,7 @@ Kinds of sets (file names: ``jordan.data_path``):
     test   test set (test noise law), 10 000 per class for d <= 35 and 2 000
            for larger d;
     oplus  padded test sets A_0 (+) 0_{d_2}, Eq. (5.1) (test noise law), 10 000
-           per class, for the pairs (d_1, d_1 + d_2) of ``OPLUS_DIMENSIONS``;
+           per class, for the pairs (d_1, d_2) of ``OPLUS_DIMENSIONS``;
     fig    set for the accuracy-vs-m figure (plan 2026-12-09_figure_set_d50):
            log eps ~ U(log 1e-3, log 1e-1), no eps = 0, 1 000 per class and
            part; the parts are independent (``--seeds``, one file each), so
@@ -26,7 +26,7 @@ rows ordered by chunk, then by class. Existing files are skipped.
 Run from the repository root, e.g.
     python -m jordan_transformer.make_data --kind test --dims 4 6
     python -m jordan_transformer.make_data --kind train --seeds 0 1 2 3 4
-    python -m jordan_transformer.make_data --kind oplus --pairs 16:19
+    python -m jordan_transformer.make_data --kind oplus --pairs 16:3
 """
 
 import argparse
@@ -38,7 +38,6 @@ import numpy as np
 
 from jordan_transformer.jordan import (
     DATA_DIR,
-    OPLUS_DIMENSIONS,
     PHASE1_DIMENSIONS,
     PHASE2_DIMENSIONS,
     TEST_NOISE,
@@ -47,6 +46,7 @@ from jordan_transformer.jordan import (
     _map,
     data_path,
     generate_matrices,
+    padded_pairs,
 )
 
 KIND_IDS = {"train": 0, "val": 1, "test": 2, "oplus": 2, "fig": 3}
@@ -116,7 +116,7 @@ def main():
         "--pairs",
         nargs="+",
         default=None,
-        help="padded sets as d1:D, D = d1 + d2 (kind oplus)",
+        help="padded sets as d1:d2 (kind oplus), Eq. (5.1)",
     )
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--per-class", type=int, default=None)
@@ -125,11 +125,8 @@ def main():
     args = parser.parse_args()
 
     if args.kind == "oplus":
-        pairs = (
-            [tuple(int(x) for x in p.split(":")) for p in args.pairs]
-            if args.pairs
-            else OPLUS_DIMENSIONS
-        )
+        # (dimension of A_0, padded dimension D = d_1 + d_2)
+        pairs = [(d1, d1 + d2) for d1, d2 in padded_pairs(args.pairs)]
     else:
         dims = args.dims or PHASE1_DIMENSIONS + PHASE2_DIMENSIONS
         pairs = [(d, d) for d in dims]
